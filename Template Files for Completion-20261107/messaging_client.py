@@ -105,6 +105,11 @@ import os
 import sys
 import threading
 import requests
+import hashlib
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey, Ed25519PublicKey)
 
 # ===========================================================================
 # TODO: Add any imports you need here.
@@ -141,6 +146,15 @@ def b64e(data: bytes) -> str:
 def b64d(text: str) -> bytes:
     """Base64 text -> bytes. Raises ValueError on invalid input."""
     return base64.b64decode(text.encode("ascii"), validate=True)
+
+def raw_private(priv) -> bytes:
+    return priv.private_bytes(serialization.Encoding.Raw,
+                              serialization.PrivateFormat.Raw,
+                              serialization.NoEncryption())
+
+def raw_public(pub) -> bytes:
+    return pub.public_bytes(serialization.Encoding.Raw,
+                            serialization.PublicFormat.Raw)
 
 
 def encode_fields(label: str, *fields) -> bytes:
@@ -277,30 +291,35 @@ class MessagingClient:
 
     def create_identity(self, name: str) -> None:
         # 1. Generate this user's long-term key pair(s).
-        # <your key generation here>
+        priv = Ed25519PrivateKey.generate()
+        pub = priv.public_key()
+
+        pub_raw = raw_public(pub)
+        client_id = hashlib.sha256(pub_raw).hexdigest()
 
         # 2. Store everything in self.state as JSON-friendly values.
         #    Private keys are saved as base64 text with b64e(...) and rebuilt
         #    by load_keys. 
         # public_info holds ONLY public values: it is sent to the server and to other users.
+
         
         self.state.update({
-            "identity_priv": "",      # b64e(...) of each long-term private key
-            "public_info": {},        # the public values others need (public keys, etc.)
+            "identity_priv": b64e(raw_private(priv)),      # b64e(...) of each long-term private key
+            "public_info": { "pubKey" : b64e(pub_raw) },        # the public values others need (public keys, etc.)
             "peers": {},              # a dictionary storing the verified public information of other peers you have connected to
             "keys": {},               # a dictionary storing the shared key you have agreed with each peer (as b64e text)
+            "client_id": client_id
         })
 
         # 3. Set the client ID: a whitespace-free string you share out of band,
-        #    which must never change for this user. Think about how another
-        #    user, given this ID, could check that keys claiming to be yours
-        #    really are (see verify_contact_keys).
-        self.state["client_id"] = ""   # <set this>
+            #    which must never change for this user. Think about how another
+            #    user, given this ID, could check that keys claiming to be yours
+            #    really are (see verify_contact_keys).
+
+        self.client_ID = client_id
 
         # 4. Rebuild the key objects (and run on every later start too).
         self.load_keys()
-    
-        raise NotImplementedError("TODO: create_identity")
 
     def load_keys(self) -> None:
         """
@@ -314,17 +333,21 @@ class MessagingClient:
         # 1. Read each saved private key back from self.state (it is base64
         #    text; use b64d(...) to get the bytes).
         # <read your saved key material here>
+        private_key_bytes = b64d(self.state["identity_priv"])
 
         # 2. Turn each one back into a key object from the cryptography library
         #    (for example, with a method such as from_private_bytes), and store
         #    it on self so your other methods can use it.
         # self.<your key> = ...
+        self.private_key = Ed25519PrivateKey.from_private_bytes(private_key_bytes)
 
         # 3. If your other methods need the matching public keys handy (for
         #    example to build public_info or to compute the client ID), you can
         #    derive and store those here too.
 
-        raise NotImplementedError("TODO: load_keys")
+        self.public_key = self.private_key.public_key()
+        self.client_ID = hashlib.sha256(raw_public(self.public_key)).hexdigest()
+
 
 
 
@@ -354,6 +377,7 @@ class MessagingClient:
         #    Return {} if your design needs nothing extra.
         raise NotImplementedError("TODO: server_options")
         """
+        return {}
 
     def auth_headers(self, method: str, path: str, body: bytes) -> dict:
         """
@@ -377,6 +401,10 @@ class MessagingClient:
         # 2. Return it as headers (a dict of strings). Header values must be
         #    strings, so use b64e(...) for any bytes. Include whatever
         #    get_caller needs to identify you and check the proof.
+
+        return {
+            "client_ID" : self.client_ID
+        }
         raise NotImplementedError("TODO: auth_headers")
 
     # ----------------------------------------------------------------------
@@ -490,7 +518,16 @@ class MessagingClient:
         # 3. Put it in an envelope (a dict) that includes "from" (your client
         #    ID) and "to" (peer_id), plus whatever the recipient needs to
         #    decrypt it, and send it with POST /send.
-        raise NotImplementedError("TODO: send_message")
+
+        envelope = {
+            "from": self.client_id,
+            "to": peer_id,
+            "text": text
+        }
+    
+        self._request("POST", "/send", envelope)
+
+        #raise NotImplementedError("TODO: send_message")
 
 
     def handle_envelope(self, envelope: dict):
@@ -510,6 +547,14 @@ class MessagingClient:
         #    None. You may add a helper function for that.
 
         # 3. For a normal message, call unprotect_message and return the text.
+
+        sender = envelope.get("from")
+        # check stuff
+    
+        message = envelope.get("text")
+        # check stuff
+    
+        return message
         raise NotImplementedError("TODO: handle_envelope")
 
     def unprotect_message(self, envelope: dict) -> str:

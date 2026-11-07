@@ -91,6 +91,12 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import hashlib
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey, Ed25519PublicKey)
+
 # ===========================================================================
 # TODO: Add any imports you need here.
 # You may use any standard Python libraries.
@@ -196,7 +202,8 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
     #    the public part (see the client's server_options).
 
     # 3. Wrap httpd so the connection is protected, and return it.
-    raise NotImplementedError("TODO: setup_server_security")
+
+    return httpd
 
 
 # ===========================================================================
@@ -234,6 +241,10 @@ def get_caller(req: Request) -> str:
     # 3. If the proof is valid, return the client ID. If anything is missing or
     #    fails, raise APIError(401). You may add endpoints to ROUTES if your
     #    design needs them.
+
+    caller = req.headers.get("client_ID")
+
+    return caller
 
     raise NotImplementedError("TODO: get_caller")
 
@@ -368,7 +379,30 @@ def check_registration(client_id: str, name: str, public_info: dict) -> None:
 
     # 3. If anything is wrong, raise APIError(400, ...). Otherwise return
     #    (handle_register will store the user).
-    raise NotImplementedError("TODO: check_registration")
+    if not isinstance(client_id, str) or not client_id:
+        raise APIError(400, "Invalid client ID")
+
+    if not isinstance(public_info, dict):
+        raise APIError(400, "Invalid public info")
+
+    try:
+        public_key = base64.b64decode(
+            public_info["pubKey"],
+            validate=True
+        )
+    except (KeyError, ValueError, TypeError):
+        raise APIError(400, "Invalid public key")
+
+    # Ed25519 public keys are exactly 32 bytes
+    if len(public_key) != 32:
+        raise APIError(400, "Invalid public key")
+
+    expected_id = hashlib.sha256(public_key).hexdigest()
+
+    if client_id != expected_id:
+        raise APIError(400, "Client ID does not match public key")
+
+    #raise NotImplementedError("TODO: check_registration")
 
 
 
@@ -388,7 +422,10 @@ def check_envelope(caller: str, envelope: dict) -> None:
     # 2. If they do not match, raise APIError(403, ...) so a user cannot send
     #    messages in another user's name. Add any other checks your design
     #    needs. Otherwise return (handle_send will queue the message).
-    raise NotImplementedError("TODO: check_envelope")
+
+    if envelope.get("from") != caller:
+        raise APIError(403, "Sender mismatch")
+    #raise NotImplementedError("TODO: check_envelope")
 
 
 
