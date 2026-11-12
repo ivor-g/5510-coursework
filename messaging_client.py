@@ -316,8 +316,6 @@ class MessagingClient:
             #    user, given this ID, could check that keys claiming to be yours
             #    really are (see verify_contact_keys).
 
-        self.client_ID = client_id
-
         # 4. Rebuild the key objects (and run on every later start too).
         self.load_keys()
 
@@ -346,7 +344,6 @@ class MessagingClient:
         #    derive and store those here too.
 
         self.public_key = self.private_key.public_key()
-        self.client_ID = hashlib.sha256(raw_public(self.public_key)).hexdigest()
 
 
 
@@ -403,7 +400,7 @@ class MessagingClient:
         #    get_caller needs to identify you and check the proof.
 
         return {
-            "client_ID" : self.client_ID
+            "client_id" : self.client_id
         }
         raise NotImplementedError("TODO: auth_headers")
 
@@ -476,12 +473,17 @@ class MessagingClient:
         """
         # 1. Pull the public information out of the record.
 
+        client_id = record["client_id"]
+        pub = record["public_info"]["pubKey"]
+        
         # 2. Check it really belongs to peer_id. Think about how peer_id relates
         #    to the keys (this is the check you designed in create_identity).
         #    Raise SecurityError if the check fails.
-
+        if peer_id != hashlib.sha256(b64d(pub)).hexdigest():
+            SecurityError("Peer id verification failed")
+            
         # 3. Return the verified public information.
-        raise NotImplementedError("TODO: verify_contact_keys")
+        return { "peer_id":peer_id, "pubKey":pub }
 
 
     def agree_key(self, peer_id: str, peer_info: dict) -> bytes:
@@ -510,6 +512,13 @@ class MessagingClient:
         #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys),
         #    and agree a key (agree_key).
 
+        # This should be passing in the peers info rather than itsown TODO
+        self.verify_contact_keys(peer_id, {
+            "client_id": self.client_id,
+            "name": self.state["name"],
+            "public_info": self.public_info(),
+        })
+
         # 2. Encrypt and authenticate the text with that key, so only peer_id
         #    can read it and any change is detected. Never reuse a nonce/IV with
         #    the same key, and use an authenticated mode (not ECB, not plain
@@ -523,6 +532,7 @@ class MessagingClient:
             "from": self.client_id,
             "to": peer_id,
             "text": text
+            # send public key TODO
         }
     
         self._request("POST", "/send", envelope)
