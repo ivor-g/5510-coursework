@@ -110,6 +110,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey, Ed25519PublicKey)
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # ===========================================================================
 # TODO: Add any imports you need here.
@@ -505,17 +506,19 @@ class MessagingClient:
         #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys),
         #    and agree a key (agree_key).
 
-        # This should be passing in the peers info rather than itsown TODO
-        #self.verify_contact_keys(peer_id, {
-        #    "client_id": self.client_id,
-        #    "name": self.state["name"],
-        #    "public_info": self.public_info(),
-        #})
+        print("output of self._request(GET): ", self._request("GET", f"/lookup/{peer_id}"))
 
         # 2. Encrypt and authenticate the text with that key, so only peer_id
         #    can read it and any change is detected. Never reuse a nonce/IV with
         #    the same key, and use an authenticated mode (not ECB, not plain
         #    CBC/CTR).
+
+        priv = AESGCM.generate_key(bit_length=256)
+        key = AESGCM.generate_key(bit_length=256)
+        nonce = os.urandom(12)
+        aesgcm = AESGCM(key)
+        encoded = text.encode("utf-8")
+        ciphertext = aesgcm.encrypt(nonce, encoded, None)
 
         # 3. Put it in an envelope (a dict) that includes "from" (your client
         #    ID) and "to" (peer_id), plus whatever the recipient needs to
@@ -524,7 +527,9 @@ class MessagingClient:
         envelope = {
             "from": self.client_id,
             "to": peer_id,
-            "text": text
+            "ciphertext": b64e(ciphertext),
+            "key": b64e(key),
+            "nonce": b64e(nonce),
         }
     
         self._request("POST", "/send", envelope)
@@ -548,7 +553,7 @@ class MessagingClient:
 
         # 3. For a normal message, call unprotect_message and return the text.
 
-        return envelope.get("text")
+        return self.unprotect_message(envelope)
 
     def unprotect_message(self, envelope: dict) -> str:
         """
@@ -563,8 +568,14 @@ class MessagingClient:
         #    check fails (the message was changed in transit), raise
         #    SecurityError.
 
+        ciphertext = b64d(envelope.get("ciphertext"))
+        nonce = b64d(envelope.get("nonce"))
+        key = b64d(envelope.get("key"))
+        aesgcm = AESGCM(key)
+        text = aesgcm.decrypt(nonce, ciphertext, None).decode("utf-8")
+
         # 3. Return the recovered text.
-        return envelope["text"]
+        return text
     # ----------------------------------------------------------------------
     # PROVIDED - DO NOT MODIFY: collecting messages
     # ----------------------------------------------------------------------

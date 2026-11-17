@@ -474,6 +474,7 @@ def handle_send(req: Request) -> dict:
 
     caller = get_caller(req)
     envelope = req.body
+    print("ciphertext: ", envelope.get("ciphertext"))
     check_envelope(caller, envelope)
     recipient = envelope.get("to")
     with LOCK:
