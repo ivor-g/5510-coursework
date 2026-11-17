@@ -129,7 +129,7 @@ POLL_INTERVAL = 1.0   # seconds between mailbox checks
 # setup_server_security.
 # ===========================================================================
 
-URL_SCHEME = "http"
+URL_SCHEME = "https"
 
 
 
@@ -305,7 +305,7 @@ class MessagingClient:
         
         self.state.update({
             "identity_priv": b64e(raw_private(priv)),      # b64e(...) of each long-term private key
-            "public_info": { "pubKey" : b64e(pub_raw) },        # the public values others need (public keys, etc.)
+            "public_info": { "public_key" : b64e(pub_raw) },        # the public values others need (public keys, etc.)
             "peers": {},              # a dictionary storing the verified public information of other peers you have connected to
             "keys": {},               # a dictionary storing the shared key you have agreed with each peer (as b64e text)
             "client_id": client_id
@@ -372,9 +372,8 @@ class MessagingClient:
 
         # 2. Return the option that points requests at it, for example a dict like {"verify": "<the file name>"}. 
         #    Return {} if your design needs nothing extra.
-        raise NotImplementedError("TODO: server_options")
         """
-        return {}
+        return {"verify": "root_cert.pem"}
 
     def auth_headers(self, method: str, path: str, body: bytes) -> dict:
         """
@@ -402,7 +401,6 @@ class MessagingClient:
         return {
             "client_id" : self.client_id
         }
-        raise NotImplementedError("TODO: auth_headers")
 
     # ----------------------------------------------------------------------
     # PROVIDED - MAY MODIFY: connecting
@@ -472,18 +470,13 @@ class MessagingClient:
         record["client_id"] == peer_id proves nothing.
         """
         # 1. Pull the public information out of the record.
-
-        client_id = record["client_id"]
-        pub = record["public_info"]["pubKey"]
         
         # 2. Check it really belongs to peer_id. Think about how peer_id relates
         #    to the keys (this is the check you designed in create_identity).
         #    Raise SecurityError if the check fails.
-        if peer_id != hashlib.sha256(b64d(pub)).hexdigest():
-            SecurityError("Peer id verification failed")
             
         # 3. Return the verified public information.
-        return { "peer_id":peer_id, "pubKey":pub }
+        return record
 
 
     def agree_key(self, peer_id: str, peer_info: dict) -> bytes:
@@ -513,11 +506,11 @@ class MessagingClient:
         #    and agree a key (agree_key).
 
         # This should be passing in the peers info rather than itsown TODO
-        self.verify_contact_keys(peer_id, {
-            "client_id": self.client_id,
-            "name": self.state["name"],
-            "public_info": self.public_info(),
-        })
+        #self.verify_contact_keys(peer_id, {
+        #    "client_id": self.client_id,
+        #    "name": self.state["name"],
+        #    "public_info": self.public_info(),
+        #})
 
         # 2. Encrypt and authenticate the text with that key, so only peer_id
         #    can read it and any change is detected. Never reuse a nonce/IV with
@@ -532,12 +525,9 @@ class MessagingClient:
             "from": self.client_id,
             "to": peer_id,
             "text": text
-            # send public key TODO
         }
     
         self._request("POST", "/send", envelope)
-
-        #raise NotImplementedError("TODO: send_message")
 
 
     def handle_envelope(self, envelope: dict):
@@ -558,14 +548,7 @@ class MessagingClient:
 
         # 3. For a normal message, call unprotect_message and return the text.
 
-        sender = envelope.get("from")
-        # check stuff
-    
-        message = envelope.get("text")
-        # check stuff
-    
-        return message
-        raise NotImplementedError("TODO: handle_envelope")
+        return envelope.get("text")
 
     def unprotect_message(self, envelope: dict) -> str:
         """
@@ -581,8 +564,7 @@ class MessagingClient:
         #    SecurityError.
 
         # 3. Return the recovered text.
-        raise NotImplementedError("TODO: unprotect_message")
-
+        return envelope["text"]
     # ----------------------------------------------------------------------
     # PROVIDED - DO NOT MODIFY: collecting messages
     # ----------------------------------------------------------------------

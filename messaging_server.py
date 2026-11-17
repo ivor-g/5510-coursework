@@ -88,6 +88,7 @@ INSECURE changes in your README.
 import argparse
 import base64
 import json
+from os.path import exists
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -96,6 +97,16 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey, Ed25519PublicKey)
+
+import ssl
+import os
+import datetime
+import ipaddress
+from cryptography import x509
+from cryptography.x509.oid import NameOID
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 
 # ===========================================================================
 # TODO: Add any imports you need here.
@@ -184,17 +195,18 @@ MAILBOXES = {}           # client ID -> list of envelopes waiting for collection
 # URL_SCHEME and server_options; the two must match.
 # ----------------------------------------------------------------------
 
+
 def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTTPServer:
     """
     Protect the channel between the server and its clients, and return the
     (modified) server. Called once by main, before the server starts accepting
-    connections. 
+    connections.
 
     host is the hostname clients will use to reach the server.
     """
     # 1. Set up whatever your chosen secure protocol needs. If the server
-    #    proves its identity with external data, create the data and any 
-    #    cryptographic keys here. 
+    #    proves its identity with external data, create the data and any
+    #    cryptographic keys here.
 
     # 2. Create any files in the current working directory, only if they are
     #    missing, and reuse them if they already exist (so the identity does
@@ -202,8 +214,159 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
     #    the public part (see the client's server_options).
 
     # 3. Wrap httpd so the connection is protected, and return it.
+    root_key_path = "root_key.pem"
+    root_cert_path = "root_cert.pem"
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+
+    if not(os.path.exists(root_key_path) and os.path.exists(root_cert_path)):
+        create_root_cert(host)
+
+    server_key_path = "server_key.pem"
+    server_cert_path = "server_cert.pem"
+    server_csr_path = "server_csr.pem"
+
+    if not(os.path.exists(server_key_path) and os.path.exists(server_cert_path)):
+        root_key_pass = b"passphrase"
+        
+        with open(root_key_path, "rb") as file:
+            root_key_bytes = file.read()
+    
+        with open(root_cert_path, "rb") as file:
+            root_cert_bytes = file.read()
+    
+        root_key = serialization.load_pem_private_key(root_key_bytes, password=root_key_pass)
+        root_cert = x509.load_pem_x509_certificate(root_cert_bytes)
+    
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+    
+        csr = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([
+            x509.NameAttribute(NameOID.COUNTRY_NAME, "GB"),
+            x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, "Lancashire"),
+            x509.NameAttribute(NameOID.LOCALITY_NAME, "Lancaster"),
+            x509.NameAttribute(NameOID.COMMON_NAME, host),
+        ])).add_extension(
+            x509.SubjectAlternativeName([
+                x509.DNSName(host),
+            ]),
+            critical=False,
+        ).sign(priv, hashes.SHA256())
+    
+        subject = csr.subject
+        issuer = root_cert.subject 
+    
+        pub = csr.public_key()
+    
+        cert = x509.CertificateBuilder().subject_name(
+            subject
+        ).issuer_name(
+            issuer
+        ).public_key(
+            pub
+        ).serial_number(
+            x509.random_serial_number()
+        ).not_valid_before(
+            datetime.datetime.now(datetime.timezone.utc)
+        ).not_valid_after(
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)
+        ).add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(host)]),
+            critical=False,
+        ).add_extension(
+            x509.BasicConstraints(ca=False, path_length=None), 
+            critical=True,
+        ).add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(pub),
+            critical=False,
+        ).add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(
+                root_cert.public_key()
+            ),
+            critical=False,
+        ).sign(root_key, hashes.SHA256())
+    
+        with open(server_key_path, "wb") as f:
+            f.write(priv.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.TraditionalOpenSSL,
+                encryption_algorithm=serialization.BestAvailableEncryption(b"passphrase"),
+                ))
+    
+        with open(server_cert_path, "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+    
+        with open(server_csr_path, "wb") as f:
+            f.write(csr.public_bytes(serialization.Encoding.PEM))
+
+    context.load_cert_chain(server_cert_path, server_key_path, b"passphrase")
+    httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
 
     return httpd
+
+def create_root_cert(host: str) -> None:
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+    pub = priv.public_key()
+
+    key_path = "root_key.pem"
+    cert_path = "root_cert.pem"
+
+    subject = issuer = x509.Name([
+        x509.NameAttribute(NameOID.COUNTRY_NAME, "GB"),
+        x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, "Lancashire"),
+        x509.NameAttribute(NameOID.LOCALITY_NAME, "Lancaster"),
+    ])
+
+    cert = x509.CertificateBuilder().subject_name(
+        subject
+    ).issuer_name(
+        issuer
+    ).public_key(
+        pub
+    ).serial_number(
+        x509.random_serial_number()
+    ).not_valid_before(
+        datetime.datetime.now(datetime.timezone.utc)
+    ).not_valid_after(
+        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)
+    ).add_extension(
+        x509.SubjectAlternativeName([x509.DNSName(host)]),
+        critical=False,
+    ).add_extension(
+        x509.BasicConstraints(ca=True, path_length=None), 
+        critical=True,
+    ).add_extension(
+        x509.SubjectKeyIdentifier.from_public_key(pub),
+        critical=False,
+    ).add_extension(
+        x509.AuthorityKeyIdentifier.from_issuer_public_key(pub),
+        critical=False,
+    ).add_extension(
+        x509.KeyUsage(
+        digital_signature=False,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=True,
+        crl_sign=True,
+        encipher_only=None,
+        decipher_only=None,
+        ),
+        critical=True,
+    ).sign(priv, hashes.SHA256())
+
+    # Write private key
+    with open(key_path, "wb") as f:
+        f.write(priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.BestAvailableEncryption(b"passphrase"),
+            ))
+
+    # write public key
+    with open(cert_path, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+
 
 
 # ===========================================================================
@@ -242,12 +405,9 @@ def get_caller(req: Request) -> str:
     #    fails, raise APIError(401). You may add endpoints to ROUTES if your
     #    design needs them.
 
-    caller = req.headers.get("client_ID")
+    caller = req.headers.get("client_id")
 
     return caller
-
-    raise NotImplementedError("TODO: get_caller")
-
 
 # ===========================================================================
 # Endpoints. PROVIDED - MAY MODIFY,
@@ -379,31 +539,31 @@ def check_registration(client_id: str, name: str, public_info: dict) -> None:
 
     # 3. If anything is wrong, raise APIError(400, ...). Otherwise return
     #    (handle_register will store the user).
-    if not isinstance(client_id, str) or not client_id:
-        raise APIError(400, "Invalid client ID")
 
-    if not isinstance(public_info, dict):
-        raise APIError(400, "Invalid public info")
-
-    try:
-        public_key = base64.b64decode(
-            public_info["pubKey"],
-            validate=True
-        )
-    except (KeyError, ValueError, TypeError):
-        raise APIError(400, "Invalid public key")
-
-    # Ed25519 public keys are exactly 32 bytes
-    if len(public_key) != 32:
-        raise APIError(400, "Invalid public key")
-
-    expected_id = hashlib.sha256(public_key).hexdigest()
-
-    if client_id != expected_id:
-        raise APIError(400, "Client ID does not match public key")
-
+#    if not isinstance(client_id, str) or not client_id:
+#        raise APIError(400, "Invalid client ID")
+#
+#    if not isinstance(public_info, dict):
+#        raise APIError(400, "Invalid public info")
+#
+#    try:
+#        public_key = base64.b64decode(
+#            public_info["public_key"],
+#            validate=True
+#        )
+#    except (KeyError, ValueError, TypeError):
+#        raise APIError(400, "Invalid public key")
+#
+#    # Ed25519 public keys are exactly 32 bytes
+#    if len(public_key) != 32:
+#        raise APIError(400, "Invalid public key")
+#
+#    expected_id = hashlib.sha256(public_key).hexdigest()
+#
+#    if client_id != expected_id:
+#        raise APIError(400, "Client ID does not match public key")
+#
     #raise NotImplementedError("TODO: check_registration")
-
 
 
 def check_envelope(caller: str, envelope: dict) -> None:
@@ -423,18 +583,9 @@ def check_envelope(caller: str, envelope: dict) -> None:
     #    messages in another user's name. Add any other checks your design
     #    needs. Otherwise return (handle_send will queue the message).
 
-    if envelope.get("from") != caller:
-        raise APIError(403, "Sender mismatch")
-    #raise NotImplementedError("TODO: check_envelope")
-
-
-
-
-
-
 
 # ===========================================================================
-# PROVIDED - MAY MODIFY: HTTP 
+# PROVIDED - MAY MODIFY: HTTP
 # ===========================================================================
 
 
