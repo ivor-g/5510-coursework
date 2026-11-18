@@ -108,9 +108,11 @@ import requests
 import hashlib
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey, Ed25519PublicKey)
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 
 # ===========================================================================
 # TODO: Add any imports you need here.
@@ -292,7 +294,7 @@ class MessagingClient:
 
     def create_identity(self, name: str) -> None:
         # 1. Generate this user's long-term key pair(s).
-        priv = Ed25519PrivateKey.generate()
+        priv = X25519PrivateKey.generate()
         pub = priv.public_key()
 
         pub_raw = raw_public(pub)
@@ -303,7 +305,6 @@ class MessagingClient:
         #    by load_keys. 
         # public_info holds ONLY public values: it is sent to the server and to other users.
 
-        
         self.state.update({
             "identity_priv": b64e(raw_private(priv)),      # b64e(...) of each long-term private key
             "public_info": { "public_key" : b64e(pub_raw) },        # the public values others need (public keys, etc.)
@@ -338,13 +339,11 @@ class MessagingClient:
         #    (for example, with a method such as from_private_bytes), and store
         #    it on self so your other methods can use it.
         # self.<your key> = ...
-        self.private_key = Ed25519PrivateKey.from_private_bytes(private_key_bytes)
+        self.private_key = X25519PrivateKey.from_private_bytes(private_key_bytes)
 
         # 3. If your other methods need the matching public keys handy (for
         #    example to build public_info or to compute the client ID), you can
         #    derive and store those here too.
-
-        self.public_key = self.private_key.public_key()
 
 
 
@@ -489,12 +488,27 @@ class MessagingClient:
         # 1. Use your own long-term key(s) and the peer's public information to
         #    compute a shared secret that only the two of you can compute.
 
+        peer_pub_bytes = b64d(peer_info.get("public_info").get("public_key"))
+        peer_pub = X25519PublicKey.from_public_bytes(peer_pub_bytes)
+        priv = self.private_key
+        shared = priv.exchange(peer_pub)
+
         # 2. Turn that secret into a symmetric key (do not use the raw shared
         #    secret directly as a key; derive a key from it).
 
+        key = HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=None, # TODO need to add a salt
+            info=b'handshake data',
+            ).derive(shared)
+
         # 3. Store the key in self.state (keyed by peer_id) so you do not have
-        #    to repeat this, and so it survives a restart. Then return it.tImplementedError("TODO: agree_key")
-        raise NotImplementedError("TODO: agree_key")
+        #    to repeat this, and so it survives a restart. Then return it.
+
+        self.state["keys"][peer_id] = b64e(key)
+
+        return key
 
 
     def send_message(self, peer_id: str, text: str) -> None:
@@ -506,15 +520,14 @@ class MessagingClient:
         #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys),
         #    and agree a key (agree_key).
 
-        print("output of self._request(GET): ", self._request("GET", f"/lookup/{peer_id}"))
+        peer_info = self._request("GET", f"/lookup/{peer_id}")
+        key = self.agree_key(peer_id, peer_info)
 
         # 2. Encrypt and authenticate the text with that key, so only peer_id
         #    can read it and any change is detected. Never reuse a nonce/IV with
         #    the same key, and use an authenticated mode (not ECB, not plain
         #    CBC/CTR).
 
-        priv = AESGCM.generate_key(bit_length=256)
-        key = AESGCM.generate_key(bit_length=256)
         nonce = os.urandom(12)
         aesgcm = AESGCM(key)
         encoded = text.encode("utf-8")
@@ -528,7 +541,6 @@ class MessagingClient:
             "from": self.client_id,
             "to": peer_id,
             "ciphertext": b64e(ciphertext),
-            "key": b64e(key),
             "nonce": b64e(nonce),
         }
     
@@ -568,9 +580,16 @@ class MessagingClient:
         #    check fails (the message was changed in transit), raise
         #    SecurityError.
 
+        peer_id = envelope.get("from")
+        peer_info = self._request("GET", f"/lookup/{peer_id}")
+
+        if not(self.state.get("keys").get(peer_id)):
+            key = self.agree_key(peer_id, peer_info) 
+        else:
+            key = self.state.get("keys").get("peer_id")
+
         ciphertext = b64d(envelope.get("ciphertext"))
         nonce = b64d(envelope.get("nonce"))
-        key = b64d(envelope.get("key"))
         aesgcm = AESGCM(key)
         text = aesgcm.decrypt(nonce, ciphertext, None).decode("utf-8")
 
