@@ -500,7 +500,7 @@ class MessagingClient:
             algorithm=hashes.SHA256(),
             length=32,
             salt=None, # TODO need to add a salt
-            info=b'handshake data',
+            info=b'handshake data', # TODO need to replace with actual data
             ).derive(shared)
 
         # 3. Store the key in self.state (keyed by peer_id) so you do not have
@@ -529,9 +529,11 @@ class MessagingClient:
         #    CBC/CTR).
 
         nonce = os.urandom(12)
+        print("1")
         aesgcm = AESGCM(key)
         encoded = text.encode("utf-8")
-        ciphertext = aesgcm.encrypt(nonce, encoded, None)
+        print("2")
+        ciphertext = aesgcm.encrypt(nonce, encoded, None) # TODO need to add associated data
 
         # 3. Put it in an envelope (a dict) that includes "from" (your client
         #    ID) and "to" (peer_id), plus whatever the recipient needs to
@@ -586,7 +588,7 @@ class MessagingClient:
         if not(self.state.get("keys").get(peer_id)):
             key = self.agree_key(peer_id, peer_info) 
         else:
-            key = self.state.get("keys").get("peer_id")
+            key = b64d(self.state.get("keys").get(peer_id))
 
         ciphertext = b64d(envelope.get("ciphertext"))
         nonce = b64d(envelope.get("nonce"))
