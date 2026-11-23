@@ -111,7 +111,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -299,13 +299,14 @@ class MessagingClient:
         priv = X25519PrivateKey.generate()
         pub = priv.public_key()
 
-        pub_raw = raw_public(pub)
-        client_id = hashlib.sha256(pub_raw).hexdigest()
 
         signing_key = Ed25519PrivateKey.generate()
         public_signing_key = signing_key.public_key()
         signing_bytes = raw_private(signing_key)
-        public_signing_bytes = raw_public(public_signing_key)
+
+        pub_raw = raw_public(pub)
+        public_signing_raw = raw_public(public_signing_key)
+        client_id = hashlib.sha256(encode_fields("id", pub_raw, public_signing_raw)).hexdigest()
 
         # 2. Store everything in self.state as JSON-friendly values.
         #    Private keys are saved as base64 text with b64e(...) and rebuilt
@@ -319,7 +320,7 @@ class MessagingClient:
                              },
             "public_info": {        # the public values others need (public keys, etc.)
                              "public_key" : b64e(pub_raw),
-                             "public_signing_key": b64e(public_signing_bytes)
+                             "public_signing_key": b64e(public_signing_raw)
                             },
             "peers": {},              # a dictionary storing the verified public information of other peers you have connected to
             "keys": {},               # a dictionary storing the shared key you have agreed with each peer (as b64e text)
@@ -496,10 +497,17 @@ class MessagingClient:
         record["client_id"] == peer_id proves nothing.
         """
         # 1. Pull the public information out of the record.
-        
+
+        pub_bytes = b64d(record.get("public_info").get("public_key"))
+        pub_signing_bytes = b64d(record.get("public_info").get("public_signing_key"))
+
         # 2. Check it really belongs to peer_id. Think about how peer_id relates
         #    to the keys (this is the check you designed in create_identity).
         #    Raise SecurityError if the check fails.
+
+        derived_id = hashlib.sha256(encode_fields("id", pub_bytes, pub_signing_bytes)).hexdigest()
+        if derived_id != peer_id:
+            raise SecurityError("derived id does not match peer id")
             
         # 3. Return the verified public information.
         return record
@@ -543,7 +551,7 @@ class MessagingClient:
         message. Messages of up to 300 characters must work. 
         """
         # 1. If you have no shared key with peer_id yet: look them up
-        #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys),
+        #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys), # TODO need to call verify_contact_keys
         #    and agree a key (agree_key).
 
         peer_info = self._request("GET", f"/lookup/{peer_id}")

@@ -103,6 +103,7 @@ import os
 import datetime
 import ipaddress
 from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from cryptography.x509.oid import NameOID
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -556,36 +557,26 @@ def check_registration(client_id: str, name: str, public_info: dict) -> None:
     # 1. Check public_info is well formed (the fields your clients expect are
     #    present and the right type).
 
+    public_key = b64d(public_info.get("public_key"))
+    public_signing = b64d(public_info.get("public_signing_key"))
+
+    if len(public_key) != 32:
+        raise APIError(400, "Invalid public key")
+
+    if len(public_signing) != 32:
+        raise APIError(400, "Invalid public signing key")
+
     # 2. Check it really belongs to client_id: the same relationship between
     #    the ID and the keys that a client checks in verify_contact_keys.
+
+    derived_id = hashlib.sha256(encode_fields("id", public_key, public_signing)).hexdigest()
+    if derived_id != client_id:
+        raise APIError(400, "derived id does not match client id")
 
     # 3. If anything is wrong, raise APIError(400, ...). Otherwise return
     #    (handle_register will store the user).
 
-#    if not isinstance(client_id, str) or not client_id:
-#        raise APIError(400, "Invalid client ID")
-#
-#    if not isinstance(public_info, dict):
-#        raise APIError(400, "Invalid public info")
-#
-#    try:
-#        public_key = base64.b64decode(
-#            public_info["public_key"],
-#            validate=True
-#        )
-#    except (KeyError, ValueError, TypeError):
-#        raise APIError(400, "Invalid public key")
-#
-#    # Ed25519 public keys are exactly 32 bytes
-#    if len(public_key) != 32:
-#        raise APIError(400, "Invalid public key")
-#
-#    expected_id = hashlib.sha256(public_key).hexdigest()
-#
-#    if client_id != expected_id:
-#        raise APIError(400, "Client ID does not match public key")
-#
-    #raise NotImplementedError("TODO: check_registration")
+    return 
 
 
 def check_envelope(caller: str, envelope: dict) -> None:
@@ -601,9 +592,13 @@ def check_envelope(caller: str, envelope: dict) -> None:
     """
     # 1. Compare the envelope's "from" field with caller.
 
+    if envelope.get("from") != caller:
+        raise APIError(403, "caller id doesn't match from field")
+
     # 2. If they do not match, raise APIError(403, ...) so a user cannot send
     #    messages in another user's name. Add any other checks your design
     #    needs. Otherwise return (handle_send will queue the message).
+    return
 
 
 # ===========================================================================
