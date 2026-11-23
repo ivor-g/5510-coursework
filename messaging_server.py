@@ -397,17 +397,39 @@ def get_caller(req: Request) -> str:
     # 1. Read the proof the client put in req.headers (see auth_headers), and
     #    the client ID it claims to be.
 
+    client_id = req.headers.get("client_id")
+    signature = req.headers.get("signature")
+
+    if not(client_id or signature):
+        raise APIError(401, "client_id or signature missing")
+
+    signature = b64d(signature)
+
     # 2. Look up that user's registered public information in USERS, and check
     #    the proof against it. Think about what stops someone replaying a copy
     #    of an earlier request. Hold LOCK while reading shared state.
+
+    with LOCK:
+        user = USERS.get(client_id)
+
+    if user == None:
+        raise APIError(401, "client not registered")
+
+    pub_bytes = user.get("public_info").get("public_signing_key")
+    pub = Ed25519PublicKey.from_public_bytes(b64d(pub_bytes))
+
+    msg = encode_fields("auth", req.method, req.path, req.raw_body, req.headers.get("time"), req.headers.get("nonce"))
+    
+    try:
+        pub.verify(signature, msg)
+    except InvalidSignature:
+        raise APIError(401, "signature failed to verify")
 
     # 3. If the proof is valid, return the client ID. If anything is missing or
     #    fails, raise APIError(401). You may add endpoints to ROUTES if your
     #    design needs them.
 
-    caller = req.headers.get("client_id")
-
-    return caller
+    return client_id
 
 # ===========================================================================
 # Endpoints. PROVIDED - MAY MODIFY,
@@ -474,7 +496,6 @@ def handle_send(req: Request) -> dict:
 
     caller = get_caller(req)
     envelope = req.body
-    print("ciphertext: ", envelope.get("ciphertext"))
     check_envelope(caller, envelope)
     recipient = envelope.get("to")
     with LOCK:

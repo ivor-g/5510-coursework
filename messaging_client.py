@@ -106,10 +106,12 @@ import sys
 import threading
 import requests
 import hashlib
+import time
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -160,7 +162,7 @@ def raw_public(pub) -> bytes:
                             serialization.PublicFormat.Raw)
 
 
-def encode_fields(label: str, *fields) -> bytes:
+def encode_fields(label: str, *fields) -> bytes: # TODO use this
     """Encode several values into one unambiguous byte string.
 
     Useful whenever you sign, hash or authenticate more than one value at
@@ -300,14 +302,25 @@ class MessagingClient:
         pub_raw = raw_public(pub)
         client_id = hashlib.sha256(pub_raw).hexdigest()
 
+        signing_key = Ed25519PrivateKey.generate()
+        public_signing_key = signing_key.public_key()
+        signing_bytes = raw_private(signing_key)
+        public_signing_bytes = raw_public(public_signing_key)
+
         # 2. Store everything in self.state as JSON-friendly values.
         #    Private keys are saved as base64 text with b64e(...) and rebuilt
         #    by load_keys. 
         # public_info holds ONLY public values: it is sent to the server and to other users.
 
         self.state.update({
-            "identity_priv": b64e(raw_private(priv)),      # b64e(...) of each long-term private key
-            "public_info": { "public_key" : b64e(pub_raw) },        # the public values others need (public keys, etc.)
+            "identity_priv": {      # b64e(...) of each long-term private key
+                                "private_key": b64e(raw_private(priv)),
+                                "signing_key": b64e(raw_private(signing_key))
+                             },
+            "public_info": {        # the public values others need (public keys, etc.)
+                             "public_key" : b64e(pub_raw),
+                             "public_signing_key": b64e(public_signing_bytes)
+                            },
             "peers": {},              # a dictionary storing the verified public information of other peers you have connected to
             "keys": {},               # a dictionary storing the shared key you have agreed with each peer (as b64e text)
             "client_id": client_id
@@ -333,13 +346,15 @@ class MessagingClient:
         # 1. Read each saved private key back from self.state (it is base64
         #    text; use b64d(...) to get the bytes).
         # <read your saved key material here>
-        private_key_bytes = b64d(self.state["identity_priv"])
+        private_key_bytes = b64d(self.state.get("identity_priv").get("private_key"))
+        signing_key_bytes = b64d(self.state.get("identity_priv").get("signing_key"))
 
         # 2. Turn each one back into a key object from the cryptography library
         #    (for example, with a method such as from_private_bytes), and store
         #    it on self so your other methods can use it.
         # self.<your key> = ...
         self.private_key = X25519PrivateKey.from_private_bytes(private_key_bytes)
+        self.signing_key = Ed25519PrivateKey.from_private_bytes(signing_key_bytes)
 
         # 3. If your other methods need the matching public keys handy (for
         #    example to build public_info or to compute the client ID), you can
@@ -393,13 +408,24 @@ class MessagingClient:
         # 1. Produce whatever proves this request came from you, using your
         #    long-term key(s) loaded in load_keys. Think about what stops
         #    someone replaying a copy of it later.
+        
+        priv = self.signing_key
+        pub = priv.public_key()
+
+        ts = str(int(time.time()))
+        nonce = b64e(os.urandom(16))
+        msg = encode_fields("auth", method, path, body, ts, nonce)
+        signature = priv.sign(msg)
 
         # 2. Return it as headers (a dict of strings). Header values must be
         #    strings, so use b64e(...) for any bytes. Include whatever
         #    get_caller needs to identify you and check the proof.
 
         return {
-            "client_id" : self.client_id
+            "client_id" : self.client_id,
+            "signature": b64e(signature),
+            "time": ts,
+            "nonce": nonce,
         }
 
     # ----------------------------------------------------------------------
@@ -529,10 +555,8 @@ class MessagingClient:
         #    CBC/CTR).
 
         nonce = os.urandom(12)
-        print("1")
         aesgcm = AESGCM(key)
         encoded = text.encode("utf-8")
-        print("2")
         ciphertext = aesgcm.encrypt(nonce, encoded, None) # TODO need to add associated data
 
         # 3. Put it in an envelope (a dict) that includes "from" (your client
