@@ -162,7 +162,7 @@ def raw_public(pub) -> bytes:
                             serialization.PublicFormat.Raw)
 
 
-def encode_fields(label: str, *fields) -> bytes: # TODO use this
+def encode_fields(label: str, *fields) -> bytes:
     """Encode several values into one unambiguous byte string.
 
     Useful whenever you sign, hash or authenticate more than one value at
@@ -298,7 +298,6 @@ class MessagingClient:
         # 1. Generate this user's long-term key pair(s).
         priv = X25519PrivateKey.generate()
         pub = priv.public_key()
-
 
         signing_key = Ed25519PrivateKey.generate()
         public_signing_key = signing_key.public_key()
@@ -592,7 +591,7 @@ class MessagingClient:
         shown as rejected).
         """
         # 1. Check the envelope is addressed to you ("to" is your client ID).
-
+        #TODO
         # 2. Decide what kind of envelope it is. If your design sends any
         #    key-setup envelopes (see agree_key), handle those here and return
         #    None. You may add a helper function for that.
