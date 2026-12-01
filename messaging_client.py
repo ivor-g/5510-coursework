@@ -521,6 +521,7 @@ class MessagingClient:
         # 1. Use your own long-term key(s) and the peer's public information to
         #    compute a shared secret that only the two of you can compute.
 
+        # TODO these bytes should be signed to show they came from the correct user
         peer_pub_bytes = b64d(peer_info.get("public_info").get("public_key"))
         peer_pub = X25519PublicKey.from_public_bytes(peer_pub_bytes)
         priv = self.private_key
