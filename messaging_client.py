@@ -307,6 +307,8 @@ class MessagingClient:
         public_signing_raw = raw_public(public_signing_key)
         client_id = hashlib.sha256(encode_fields("id", pub_raw, public_signing_raw)).hexdigest()
 
+        public_key_signed = signing_key.sign(pub_raw)
+
         # 2. Store everything in self.state as JSON-friendly values.
         #    Private keys are saved as base64 text with b64e(...) and rebuilt
         #    by load_keys. 
@@ -315,11 +317,12 @@ class MessagingClient:
         self.state.update({
             "identity_priv": {      # b64e(...) of each long-term private key
                                 "private_key": b64e(raw_private(priv)),
-                                "signing_key": b64e(raw_private(signing_key))
+                                "signing_key": b64e(raw_private(signing_key)),
                              },
             "public_info": {        # the public values others need (public keys, etc.)
                              "public_key" : b64e(pub_raw),
-                             "public_signing_key": b64e(public_signing_raw)
+                             "public_key_signed" : b64e(public_key_signed),
+                             "public_signing_key": b64e(public_signing_raw),
                             },
             "peers": {},              # a dictionary storing the verified public information of other peers you have connected to
             "keys": {},               # a dictionary storing the shared key you have agreed with each peer (as b64e text)
@@ -412,9 +415,9 @@ class MessagingClient:
         priv = self.signing_key
         pub = priv.public_key()
 
-        ts = str(int(time.time()))
+        timestamp = str(int(time.time()))
         nonce = b64e(os.urandom(16))
-        msg = encode_fields("auth", method, path, body, ts, nonce)
+        msg = encode_fields("auth", method, path, body, timestamp, nonce)
         signature = priv.sign(msg)
 
         # 2. Return it as headers (a dict of strings). Header values must be
@@ -424,7 +427,7 @@ class MessagingClient:
         return {
             "client_id" : self.client_id,
             "signature": b64e(signature),
-            "time": ts,
+            "time": timestamp,
             "nonce": nonce,
         }
 
@@ -496,6 +499,7 @@ class MessagingClient:
         record["client_id"] == peer_id proves nothing.
         """
         # 1. Pull the public information out of the record.
+        # TODO this isn't a good enough implementation
 
         pub_bytes = b64d(record.get("public_info").get("public_key"))
         pub_signing_bytes = b64d(record.get("public_info").get("public_signing_key"))
@@ -503,6 +507,14 @@ class MessagingClient:
         # 2. Check it really belongs to peer_id. Think about how peer_id relates
         #    to the keys (this is the check you designed in create_identity).
         #    Raise SecurityError if the check fails.
+        signature = b64d(record.get("public_info").get("public_key_signed"))
+
+        pub_sign_key = Ed25519PublicKey.from_public_bytes(pub_signing_bytes)
+
+        try:
+            pub_sign_key.verify(signature, pub_bytes)
+        except InvalidSignature:
+            raise SecurityError(401, "signature of public key failed to verify")
 
         derived_id = hashlib.sha256(encode_fields("id", pub_bytes, pub_signing_bytes)).hexdigest()
         if derived_id != peer_id:
@@ -521,7 +533,9 @@ class MessagingClient:
         # 1. Use your own long-term key(s) and the peer's public information to
         #    compute a shared secret that only the two of you can compute.
 
-        # TODO these bytes should be signed to show they came from the correct user
+        # verify keys before using them
+        self.verify_contact_keys(peer_id, peer_info)
+
         peer_pub_bytes = b64d(peer_info.get("public_info").get("public_key"))
         peer_pub = X25519PublicKey.from_public_bytes(peer_pub_bytes)
         priv = self.private_key
@@ -551,10 +565,11 @@ class MessagingClient:
         message. Messages of up to 300 characters must work. 
         """
         # 1. If you have no shared key with peer_id yet: look them up
-        #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys), # TODO need to call verify_contact_keys
+        #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys),
         #    and agree a key (agree_key).
 
         peer_info = self._request("GET", f"/lookup/{peer_id}")
+
         key = self.agree_key(peer_id, peer_info)
 
         # 2. Encrypt and authenticate the text with that key, so only peer_id

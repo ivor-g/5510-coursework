@@ -102,6 +102,7 @@ import ssl
 import os
 import datetime
 import ipaddress
+import time
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from cryptography.x509.oid import NameOID
@@ -186,6 +187,7 @@ LOCK = threading.Lock()  # hold this whenever you read or change shared state
 USERS = {}               # client ID -> {"name": ..., "public_info": {...}}
 NAMES = {}               # username -> client ID (usernames must be unique)
 MAILBOXES = {}           # client ID -> list of envelopes waiting for collection
+USED_NONCES = []
 
 
 # ----------------------------------------------------------------------
@@ -419,7 +421,21 @@ def get_caller(req: Request) -> str:
     pub_bytes = user.get("public_info").get("public_signing_key")
     pub = Ed25519PublicKey.from_public_bytes(b64d(pub_bytes))
 
-    msg = encode_fields("auth", req.method, req.path, req.raw_body, req.headers.get("time"), req.headers.get("nonce"))
+    req_time = req.headers.get("time")
+    req_nonce = req.headers.get("nonce")
+
+    timestamp = int(time.time())
+    req_time = int(req_time)
+    if abs(timestamp - req_time) > 60:
+        raise APIError(401, "request expired")
+    
+    with LOCK:
+        if req_nonce in USED_NONCES:
+            raise APIError(401, "replay detected: nonce reuse")
+    
+        USED_NONCES.append(req_nonce)
+
+    msg = encode_fields("auth", req.method, req.path, req.raw_body, str(req_time), req_nonce)
     
     try:
         pub.verify(signature, msg)
