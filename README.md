@@ -16,9 +16,9 @@ HOW TO COMPLETE THIS FILE
 List every key or key pair your system uses, one per row. The first row is a
 worked example showing the level of detail expected; replace it with your own.
 
-| Key | Algorithm | Long-term or short-term? | Held by | Used for | Created in (file, function, lines) |
-|---|---|---|---|---|---|
-| *(example)* User encryption key pair | RSA | Long-term | Each user (private); others hold the public half | Encrypting messages to this user so only the user can decrypt | messaging_client.py, create_identity, lines 00-00 |
+| Key                                  | Algorithm | Long-term or short-term? | Held by                                          | Used for                                                      | Created in (file, function, lines)                |
+| ------------------------------------ | --------- | ------------------------ | ------------------------------------------------ | ------------------------------------------------------------- | ------------------------------------------------- |
+| *(example)* User encryption key pair | RSA       | Long-term                | Each user (private); others hold the public half | Encrypting messages to this user so only the user can decrypt | messaging_client.py, create_identity, lines 00-00 |
 This is only an example of the detail and format expected, not a suggested design.
 | ___ | ___ | ___ | ___ | ___ | ___ |
 | ___ | ___ | ___ | ___ | ___ | ___ |

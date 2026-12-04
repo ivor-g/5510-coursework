@@ -107,7 +107,7 @@ import threading
 import requests
 import hashlib
 import time
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -135,8 +135,6 @@ POLL_INTERVAL = 1.0   # seconds between mailbox checks
 # ===========================================================================
 
 URL_SCHEME = "https"
-
-
 
 # ===========================================================================
 # PROVIDED - MAY MODIFY: helpers (identical to those in the server)
@@ -326,7 +324,8 @@ class MessagingClient:
                             },
             "peers": {},              # a dictionary storing the verified public information of other peers you have connected to
             "keys": {},               # a dictionary storing the shared key you have agreed with each peer (as b64e text)
-            "client_id": client_id
+            "client_id": client_id,
+            "used_message_ids": [],
         })
 
         # 3. Set the client ID: a whitespace-free string you share out of band,
@@ -499,7 +498,6 @@ class MessagingClient:
         record["client_id"] == peer_id proves nothing.
         """
         # 1. Pull the public information out of the record.
-        # TODO this isn't a good enough implementation
 
         pub_bytes = b64d(record.get("public_info").get("public_key"))
         pub_signing_bytes = b64d(record.get("public_info").get("public_signing_key"))
@@ -507,6 +505,7 @@ class MessagingClient:
         # 2. Check it really belongs to peer_id. Think about how peer_id relates
         #    to the keys (this is the check you designed in create_identity).
         #    Raise SecurityError if the check fails.
+
         signature = b64d(record.get("public_info").get("public_key_signed"))
 
         pub_sign_key = Ed25519PublicKey.from_public_bytes(pub_signing_bytes)
@@ -524,7 +523,7 @@ class MessagingClient:
         return record
 
 
-    def agree_key(self, peer_id: str, peer_info: dict) -> bytes:
+    def agree_key(self, peer_id: str, peer_info: dict, sending = True, envelope = {}) -> bytes:
         """
         Agree a shared symmetric key with peer_id, whose verified public
         information is peer_info (from verify_contact_keys). The server must not
@@ -544,17 +543,43 @@ class MessagingClient:
         # 2. Turn that secret into a symmetric key (do not use the raw shared
         #    secret directly as a key; derive a key from it).
 
-        key = HKDF(
-            algorithm=hashes.SHA256(),
-            length=32,
-            salt=None, # TODO need to add a salt
-            info=b'handshake data', # TODO need to replace with actual data
+        if sending:
+            salt = os.urandom(16)
+            key = HKDF(
+                    algorithm=hashes.SHA256(),
+                    length=32,
+                    salt=salt,
+                    info=encode_fields("HKDF", self.client_id, peer_id) 
             ).derive(shared)
+        else:
+            salt = b64d(envelope.get("salt"))
+            key = HKDF(
+                    algorithm=hashes.SHA256(),
+                    length=32,
+                    salt=salt,
+                    info=encode_fields("HKDF", peer_id, self.client_id)
+            ).derive(shared)
+
+        if sending:
+            message_id = os.urandom(16)
+
+            self.state["used_message_ids"].append(b64e(message_id))
+            self.save_state()
+
+            envelope = {
+                "message_id": b64e(message_id),
+                "message_type": "key_agreement",
+                "salt": b64e(salt),
+                "from": self.client_id,
+                "to": peer_id,
+            }
+            self._request("POST", "/send", envelope)
 
         # 3. Store the key in self.state (keyed by peer_id) so you do not have
         #    to repeat this, and so it survives a restart. Then return it.
 
         self.state["keys"][peer_id] = b64e(key)
+        self.save_state()
 
         return key
 
@@ -568,25 +593,37 @@ class MessagingClient:
         #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys),
         #    and agree a key (agree_key).
 
-        peer_info = self._request("GET", f"/lookup/{peer_id}")
 
-        key = self.agree_key(peer_id, peer_info)
+        if not self.state.get("keys").get(peer_id):
+            peer_info = self._request("GET", f"/lookup/{peer_id}")
+            key = self.agree_key(peer_id, peer_info)
+        else:
+            key = b64d(self.state.get("keys").get(peer_id))
 
         # 2. Encrypt and authenticate the text with that key, so only peer_id
         #    can read it and any change is detected. Never reuse a nonce/IV with
         #    the same key, and use an authenticated mode (not ECB, not plain
         #    CBC/CTR).
 
+        if len(text) > 300:
+            raise ValueError("text is too long for utf-8 encoding")
+
+        message_id = os.urandom(16)
         nonce = os.urandom(12)
         aesgcm = AESGCM(key)
         encoded = text.encode("utf-8")
-        ciphertext = aesgcm.encrypt(nonce, encoded, None) # TODO need to add associated data
+        ciphertext = aesgcm.encrypt(nonce, encoded, encode_fields("message", message_id, self.client_id, peer_id))
 
         # 3. Put it in an envelope (a dict) that includes "from" (your client
         #    ID) and "to" (peer_id), plus whatever the recipient needs to
         #    decrypt it, and send it with POST /send.
 
+        self.state["used_message_ids"].append(b64e(message_id))
+        self.save_state()
+
         envelope = {
+            "message_id": b64e(message_id),
+            "message_type": "message",
             "from": self.client_id,
             "to": peer_id,
             "ciphertext": b64e(ciphertext),
@@ -607,12 +644,29 @@ class MessagingClient:
         shown as rejected).
         """
         # 1. Check the envelope is addressed to you ("to" is your client ID).
-        #TODO
+
+        if envelope.get("to") != self.client_id:
+            raise SecurityError("envelope received addressed to another client")
+
+        message_id = b64d(envelope.get("message_id"))
+        if b64e(message_id) in self.state.get("used_message_ids"):
+            raise SecurityError("previously used message id found")
+
+        self.state["used_message_ids"].append(b64e(message_id))
+        self.save_state()
+
         # 2. Decide what kind of envelope it is. If your design sends any
         #    key-setup envelopes (see agree_key), handle those here and return
         #    None. You may add a helper function for that.
 
+        etype = envelope.get("message_type")
+        if etype == "key_agreement": 
+            peer_id = envelope.get("from")
+            self.agree_key(peer_id, self._request("GET", f"/lookup/{peer_id}"), False, envelope)
+            return
+
         # 3. For a normal message, call unprotect_message and return the text.
+
 
         return self.unprotect_message(envelope)
 
@@ -640,7 +694,10 @@ class MessagingClient:
         ciphertext = b64d(envelope.get("ciphertext"))
         nonce = b64d(envelope.get("nonce"))
         aesgcm = AESGCM(key)
-        text = aesgcm.decrypt(nonce, ciphertext, None).decode("utf-8")
+        try:
+            text = aesgcm.decrypt(nonce, ciphertext, encode_fields("message", b64d(envelope.get("message_id")), peer_id, self.client_id)).decode("utf-8")
+        except InvalidTag:
+            raise SecurityError("invalid tag when decrypting message")
 
         # 3. Return the recovered text.
         return text

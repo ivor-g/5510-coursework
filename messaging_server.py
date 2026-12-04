@@ -403,7 +403,7 @@ def get_caller(req: Request) -> str:
     client_id = req.headers.get("client_id")
     signature = req.headers.get("signature")
 
-    if not(client_id or signature):
+    if not client_id or not signature:
         raise APIError(401, "client_id or signature missing")
 
     signature = b64d(signature)
@@ -573,8 +573,12 @@ def check_registration(client_id: str, name: str, public_info: dict) -> None:
     # 1. Check public_info is well formed (the fields your clients expect are
     #    present and the right type).
 
+    if not "public_key" in public_info or not "public_key_signed" in public_info or not "public_signing_key" in public_info:
+        raise APIError(400, "fields missing from public_key when registering client")
+
     public_key = b64d(public_info.get("public_key"))
     public_signing = b64d(public_info.get("public_signing_key"))
+    signature = b64d(public_info.get("public_key_signed"))
 
     if len(public_key) != 32:
         raise APIError(400, "Invalid public key")
@@ -582,8 +586,12 @@ def check_registration(client_id: str, name: str, public_info: dict) -> None:
     if len(public_signing) != 32:
         raise APIError(400, "Invalid public signing key")
 
-    # 2. Check it really belongs to client_id: the same relationship between
-    #    the ID and the keys that a client checks in verify_contact_keys.
+    pub_sign_key = Ed25519PublicKey.from_public_bytes(public_signing)
+
+    try:
+        pub_sign_key.verify(signature, public_key)
+    except InvalidSignature:
+        raise APIError(400, "signature of public key failed to verify on client registration")
 
     derived_id = hashlib.sha256(encode_fields("id", public_key, public_signing)).hexdigest()
     if derived_id != client_id:
