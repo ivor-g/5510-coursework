@@ -187,7 +187,7 @@ LOCK = threading.Lock()  # hold this whenever you read or change shared state
 USERS = {}               # client ID -> {"name": ..., "public_info": {...}}
 NAMES = {}               # username -> client ID (usernames must be unique)
 MAILBOXES = {}           # client ID -> list of envelopes waiting for collection
-USED_NONCES = []
+USED_NONCES = []         # stores the previous nonces to catch replay attacks
 
 
 # ----------------------------------------------------------------------
@@ -219,26 +219,40 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
     # 3. Wrap httpd so the connection is protected, and return it.
     root_key_path = "root_key.pem"
     root_cert_path = "root_cert.pem"
+    root_pass = None
+    root_pass_path = "root_pass.txt"
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 
     if not(os.path.exists(root_key_path) and os.path.exists(root_cert_path)):
         create_root_cert(host)
 
+    with open(root_pass_path, "rb") as f:
+        root_pass = f.read()
+
     server_key_path = "server_key.pem"
     server_cert_path = "server_cert.pem"
     server_csr_path = "server_csr.pem"
+    server_pass = None
+    pass_path = "server_pass.txt"
+
+    if not os.path.exists(pass_path):
+        server_pass = os.urandom(32)
+        # not good, shouldn't be stored as plaintext TODO
+        with open(pass_path, "wb") as f:
+            f.write(server_pass)
+    else:
+        with open(pass_path, "rb") as f:
+            server_pass = f.read()
 
     if not(os.path.exists(server_key_path) and os.path.exists(server_cert_path)):
-        root_key_pass = b"passphrase"
-        
         with open(root_key_path, "rb") as file:
             root_key_bytes = file.read()
     
         with open(root_cert_path, "rb") as file:
             root_cert_bytes = file.read()
     
-        root_key = serialization.load_pem_private_key(root_key_bytes, password=root_key_pass)
+        root_key = serialization.load_pem_private_key(root_key_bytes, password=root_pass)
         root_cert = x509.load_pem_x509_certificate(root_cert_bytes)
     
         priv = rsa.generate_private_key(public_exponent=65537, key_size=4096)
@@ -292,7 +306,7 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
             f.write(priv.private_bytes(
                 encoding=serialization.Encoding.PEM,
                 format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.BestAvailableEncryption(b"passphrase"),
+                encryption_algorithm=serialization.BestAvailableEncryption(server_pass),
                 ))
     
         with open(server_cert_path, "wb") as f:
@@ -301,7 +315,7 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
         with open(server_csr_path, "wb") as f:
             f.write(csr.public_bytes(serialization.Encoding.PEM))
 
-    context.load_cert_chain(server_cert_path, server_key_path, b"passphrase")
+    context.load_cert_chain(server_cert_path, server_key_path, server_pass)
     httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
 
     return httpd
@@ -312,6 +326,17 @@ def create_root_cert(host: str) -> None:
 
     key_path = "root_key.pem"
     cert_path = "root_cert.pem"
+    pass_path = "root_pass.txt"
+    root_pass = None
+
+    if not os.path.exists(pass_path):
+        root_pass = os.urandom(32)
+        # not good, shouldn't be stored as plaintext TODO
+        with open(pass_path, "wb") as f:
+            f.write(root_pass)
+    else:
+        with open(pass_path, "rb") as f:
+            root_pass = f.read()
 
     subject = issuer = x509.Name([
         x509.NameAttribute(NameOID.COUNTRY_NAME, "GB"),
@@ -363,7 +388,7 @@ def create_root_cert(host: str) -> None:
         f.write(priv.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.BestAvailableEncryption(b"passphrase"),
+            encryption_algorithm=serialization.BestAvailableEncryption(root_pass),
             ))
 
     # write public key
@@ -429,18 +454,18 @@ def get_caller(req: Request) -> str:
     if abs(timestamp - req_time) > 60:
         raise APIError(401, "request expired")
     
-    with LOCK:
-        if req_nonce in USED_NONCES:
-            raise APIError(401, "replay detected: nonce reuse")
-    
-        USED_NONCES.append(req_nonce)
-
     msg = encode_fields("auth", req.method, req.path, req.raw_body, str(req_time), req_nonce)
     
     try:
         pub.verify(signature, msg)
     except InvalidSignature:
         raise APIError(401, "signature failed to verify")
+
+    with LOCK:
+        if req_nonce in USED_NONCES:
+            raise APIError(401, "replay detected: nonce reuse")
+
+        USED_NONCES.append(req_nonce)
 
     # 3. If the proof is valid, return the client ID. If anything is missing or
     #    fails, raise APIError(401). You may add endpoints to ROUTES if your

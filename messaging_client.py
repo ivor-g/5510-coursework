@@ -412,7 +412,6 @@ class MessagingClient:
         #    someone replaying a copy of it later.
         
         priv = self.signing_key
-        pub = priv.public_key()
 
         timestamp = str(int(time.time()))
         nonce = b64e(os.urandom(16))
@@ -552,26 +551,46 @@ class MessagingClient:
                     info=encode_fields("HKDF", self.client_id, peer_id) 
             ).derive(shared)
         else:
-            salt = b64d(envelope.get("salt"))
+            peer_signing_bytes = b64d(peer_info.get("public_info").get("public_signing_key"))
+            peer_signing_key = Ed25519PublicKey.from_public_bytes(peer_signing_bytes)
+
+            message_id = envelope.get("message_id")
+            salt = envelope.get("salt")
+            
+            msg = encode_fields("key_agreement", message_id, salt, peer_id, self.client_id)
+            signature = b64d(envelope.get("signature"))
+            
+            try:
+                peer_signing_key.verify(signature, msg)
+            except InvalidSignature:
+                raise APIError(401, "signature failed to verify")
+
             key = HKDF(
                     algorithm=hashes.SHA256(),
                     length=32,
-                    salt=salt,
+                    salt=b64d(salt),
                     info=encode_fields("HKDF", peer_id, self.client_id)
             ).derive(shared)
 
         if sending:
-            message_id = os.urandom(16)
+            message_id = b64e(os.urandom(16))
+            salt = b64e(salt)
 
-            self.state["used_message_ids"].append(b64e(message_id))
+            # sign so that any change to the salt can be detected
+            sign_key = self.signing_key
+            msg = encode_fields("key_agreement", message_id, salt, self.client_id, peer_id)
+            signature = b64e(sign_key.sign(msg))
+
+            self.state["used_message_ids"].append(message_id)
             self.save_state()
 
             envelope = {
-                "message_id": b64e(message_id),
+                "message_id": message_id,
                 "message_type": "key_agreement",
-                "salt": b64e(salt),
+                "salt": salt,
                 "from": self.client_id,
                 "to": peer_id,
+                "signature": signature,
             }
             self._request("POST", "/send", envelope)
 
