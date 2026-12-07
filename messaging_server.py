@@ -100,7 +100,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 import ssl
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import ipaddress
 import time
 from cryptography import x509
@@ -224,34 +224,16 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
     # set path variables
     root_key_path = "root_key.pem"
     root_cert_path = "root_cert.pem"
-    root_pass_path = "root_pass.txt"
-    root_pass = None
 
     server_key_path = "server_key.pem"
     server_cert_path = "server_cert.pem"
     server_csr_path = "server_csr.pem"
-    pass_path = "server_pass.txt"
-    server_pass = None
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 
     # if there are no root certificates, generate them
     if not(os.path.exists(root_key_path) and os.path.exists(root_cert_path)):
         create_root_cert(host)
-
-    # get the root certificate password
-    with open(root_pass_path, "rb") as f:
-        root_pass = f.read()
-
-    # if there is no existing server certificate password, generate it, otherwise load it
-    if not os.path.exists(pass_path):
-        server_pass = os.urandom(32)
-        # not good, shouldn't be stored as plaintext
-        with open(pass_path, "wb") as f:
-            f.write(server_pass)
-    else:
-        with open(pass_path, "rb") as f:
-            server_pass = f.read()
 
     # if there are no preexisting server certificate, generate them 
     files_dont_exist = not(os.path.exists(server_key_path) and os.path.exists(server_cert_path))
@@ -277,15 +259,16 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
 
     # if the files either dont exist or are expired, generate them
     if files_dont_exist or expired:
-        create_server_cert(host, root_key_path, root_cert_path, server_key_path, server_pass)
+        create_server_cert(host, root_key_path, root_cert_path, server_key_path, server_cert_path, server_csr_path)
 
     # wrap socket with context
-    context.load_cert_chain(server_cert_path, server_key_path, server_pass)
+    context.load_cert_chain(server_cert_path, server_key_path)
     httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
 
     return httpd
 
-def create_server_cert(host: str, root_key_path: str, root_cert_path: str, server_key_path: str, server_pass: bytes) -> None:
+def create_server_cert(host: str, root_key_path: str, root_cert_path: str, server_key_path: str,
+                       server_cert_path: str, server_csr_path: str) -> None:
 
     # read in root certificate password
     with open(root_key_path, "rb") as file:
@@ -296,7 +279,7 @@ def create_server_cert(host: str, root_key_path: str, root_cert_path: str, serve
         root_cert_bytes = file.read()
     
     # give pem the password and load in the root certificate
-    root_key = serialization.load_pem_private_key(root_key_bytes, password=root_pass)
+    root_key = serialization.load_pem_private_key(root_key_bytes, password=None)
     root_cert = x509.load_pem_x509_certificate(root_cert_bytes)
     
     # generate private rsa key for certificate signing
@@ -332,9 +315,9 @@ def create_server_cert(host: str, root_key_path: str, root_cert_path: str, serve
     ).serial_number(
         x509.random_serial_number()
     ).not_valid_before(
-        datetime.datetime.now(datetime.timezone.utc)
+        datetime.now(timezone.utc)
     ).not_valid_after(
-        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)
+        datetime.now(timezone.utc) + timedelta(days=10)
     ).add_extension(
         x509.SubjectAlternativeName([x509.DNSName(host)]),
         critical=False,
@@ -356,7 +339,7 @@ def create_server_cert(host: str, root_key_path: str, root_cert_path: str, serve
         f.write(priv.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.BestAvailableEncryption(server_pass),
+            encryption_algorithm=serialization.NoEncryption(),
             ))
     
     # save server certificate
@@ -375,19 +358,6 @@ def create_root_cert(host: str) -> None:
     # set path variables
     key_path = "root_key.pem"
     cert_path = "root_cert.pem"
-    pass_path = "root_pass.txt"
-    root_pass = None
-
-    # see if there is an already existing root password
-    # if there is load it, if not generate one and write it
-    if not os.path.exists(pass_path):
-        root_pass = os.urandom(32)
-        # not good, shouldn't be stored as plaintext
-        with open(pass_path, "wb") as f:
-            f.write(root_pass)
-    else:
-        with open(pass_path, "rb") as f:
-            root_pass = f.read()
 
     # root certificate is self signed
     subject = issuer = x509.Name([
@@ -406,9 +376,9 @@ def create_root_cert(host: str) -> None:
     ).serial_number(
         x509.random_serial_number()
     ).not_valid_before(
-        datetime.datetime.now(datetime.timezone.utc)
+        datetime.now(timezone.utc)
     ).not_valid_after(
-        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)
+        datetime.now(timezone.utc) + timedelta(days=10)
     ).add_extension(
         x509.SubjectAlternativeName([x509.DNSName(host)]),
         critical=False,
@@ -441,7 +411,7 @@ def create_root_cert(host: str) -> None:
         f.write(priv.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.BestAvailableEncryption(root_pass),
+            encryption_algorithm=serialization.NoEncryption(),
             ))
 
     # write public key
