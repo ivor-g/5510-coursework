@@ -5,3 +5,4 @@ todo.md
 *.state
 root_pass.txt
 server_pass.txt
+*.json
