@@ -250,10 +250,10 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
                cert = x509.load_pem_x509_certificate(f.read())
         
             # get expiry time
-           expiry = cert.not_valid_after_utc
+           expiry = cert.not_valid_after
         
             # check against current time
-           if expiry < datetime.now(timezone.utc):
+           if expiry < datetime.now():
                expired = True
                os.remove(path)
 
