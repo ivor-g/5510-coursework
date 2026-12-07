@@ -16,13 +16,14 @@ HOW TO COMPLETE THIS FILE
 List every key or key pair your system uses, one per row. The first row is a
 worked example showing the level of detail expected; replace it with your own.
 
-| Key                                  | Algorithm | Long-term or short-term? | Held by                                          | Used for                                                      | Created in (file, function, lines)                |
-| ------------------------------------ | --------- | ------------------------ | ------------------------------------------------ | ------------------------------------------------------------- | ------------------------------------------------- |
-| *(example)* User encryption key pair | RSA       | Long-term                | Each user (private); others hold the public half | Encrypting messages to this user so only the user can decrypt | messaging_client.py, create_identity, lines 00-00 |
+| Key                                | Algorithm | Long-term or short-term? | Held by                                                                       | Used for                                                                                                      | Created in (file, function, lines)                         |
+| ---------------------------------- | --------- | ------------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Per user key pair for key exchange | X25519    | Long-term                | Each user (private); Others hold the public half                              | Deriving diffie-hellman shared keys                                                                           | messaging_client.py, create_identity, lines 298-300        |
+| signing key pair                   | Ed25519   | Long-term                | Each user (private); Others hold the public half                              | Signing (private), verifying (public)                                                                         | messaging_client.py, create_identity, lines 302-304        |
+| shared key                         | HKDF      | Long-term                | Derived by each user from their x25519 private key and their peers public key | Encrypting plaintext messages using AESGCM                                                                    | messaging_client.py, agree_key, lines 570-601              |
+| server certificate key pair        | rsa       | Long-term                | Server                                                                        | Private key signs the certificate signing request and the public key is used for authenticating the signature | messaging_server.py, create_server_cert, lines 286 and 306 |
+| root certificate key pair          | rsa       | long-term                | Server                                                                        | private key signs the root servers own certificate, public key is used to authenticate the signature          | messaging_server.py, create_root_cert, lines 355-356       |
 This is only an example of the detail and format expected, not a suggested design.
-| ___ | ___ | ___ | ___ | ___ | ___ |
-| ___ | ___ | ___ | ___ | ___ | ___ |
-| ___ | ___ | ___ | ___ | ___ | ___ |
 
 ---
 

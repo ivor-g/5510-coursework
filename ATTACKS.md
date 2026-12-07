@@ -16,62 +16,62 @@ script should print clearly whether the attack succeeded or failed.
 
 ---
 
-## Attack 1: <name>
+## Attack 1: Key Exchange attack
 
-| | |
-|---|---|
-| Security requirement targeted | <which SR (SR1-SR5), and what it requires> |
-| What the attacker achieves | ___ |
-| What the attacker can do (under the threat model) | ___ |
+|                                                   |                                                                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Security requirement targeted                     | SR3                                                                                                                 |
+| What the attacker achieves                        | Mallory substitutes Bobs public keys with her own so Alice sets up a shared key with Mallorys keys rather than Bobs |
+| What the attacker can do (under the threat model) | Mallory can decrypt the messages intended for Bob after setting up a shared key with Alice                          |
 
 **Running the attack**
 
 ```
-<command to run the attack in normal mode>
-<command to run the attack in insecure mode>
+python3 attack_exchange.py
+python3 attack_exchange.py --insecure
 ```
 
-Any set-up (which programs to start first, and in what order), or "None": ___
+Any set-up (which programs to start first, and in what order), or "None": None
 
 **Expected output**
-- Normal mode (attack fails): ___
-- Insecure mode (attack succeeds): ___
+- Normal mode (attack fails): Attack denied when message being sent. SecurityError: derived id does not match peer id
+- Insecure mode (attack succeeds): Attack Successful: mallory established a shared key with alice under bobs id
 
 **Defence**
 
-| | |
-|---|---|
-| What stops the attack in normal mode? | ___ |
-| Where (file, function, lines) | ___ |
-| What `--insecure` changes to let the attack through | ___ |
+|                                                     |                                                                                                                                                                                 |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What stops the attack in normal mode?               | In verify_contact_keys() the client_id is recalculated from the senders public key and public signing key. Since the attacker can't change the senders ID the attack is stopped |
+| Where (file, function, lines)                       | messaging_client.py, verify_contact_keys(), 534-537                                                                                                                             |
+| What `--insecure` changes to let the attack through | It causes the function to return the verified data before the client_id is checked by recalculating it from public keys                                                         |
 
 ---
 
-## Attack 2: <name>
+## Attack 2: Replay Attack
 
-| | |
-|---|---|
-| Security requirement targeted | <which SR (SR1-SR5), and what it requires> |
-| What the attacker achieves | ___ |
+|                                                   |     |
+| ------------------------------------------------- | --- |
+| Security requirement targeted                     | SR4 |
+| What the attacker achieves                        | ___ |
 | What the attacker can do (under the threat model) | ___ |
 
 **Running the attack**
 
 ```
-<command to run the attack in normal mode>
-<command to run the attack in insecure mode>
+python3 attack_replay.py
+python3 attack_replay.py --insecure
 ```
 
-Any set-up (which programs to start first, and in what order), or "None": ___
+Any set-up (which programs to start first, and in what order), or "None": None
 
 **Expected output**
-- Normal mode (attack fails): ___
-- Insecure mode (attack succeeds): ___
+- Normal mode (attack fails): Attack Failed: SecurityError: previously used message id found
+- Insecure mode (attack succeeds): Attack Successful: mallory replayed a message to bob
 
 **Defence**
 
-| | |
-|---|---|
-| What stops the attack in normal mode? | ___ |
-| Where (file, function, lines) | ___ |
-| What `--insecure` changes to let the attack through | ___ |
+|                                                     |                                                                                                                                                       |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What stops the attack in normal mode?               | Each message sent has a unique message ID that is checked against a list of previously used IDs. If the ID has been reused a security error is raised |
+| Where (file, function, lines)                       | messaging_client.py, handle_envelope(), 717-721                                                                                                       |
+| What `--insecure` changes to let the attack through | It stops the message ID being checks against the list of previous IDs                                                                                 |

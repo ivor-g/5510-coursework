@@ -33,9 +33,9 @@ def main():
     mallory.connect()
 
     # send original message as mallory to bob
-    mallory.send_message(bob.client_id, "message to be replayed")
+    alice.send_message(bob.client_id, "message to be replayed")
 
-    # get bobs message from the server
+    # mallory gets bobs message from the server
     captured_envelope = None
     for envelope in ms.MAILBOXES[bob.client_id]:
         if envelope.get("message_type") == "message":
@@ -45,7 +45,7 @@ def main():
     # if not in insecure mode this will register the message id with bob to prevent replay
     bob.poll_once()
 
-    mallory._request("POST", "/send", captured_envelope)
+    alice._request("POST", "/send", captured_envelope)
     envelopes = bob.poll_once()
     for envelope in envelopes:
         if envelope.get("text") != None:

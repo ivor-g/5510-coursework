@@ -270,7 +270,7 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
 def create_server_cert(host: str, root_key_path: str, root_cert_path: str, server_key_path: str,
                        server_cert_path: str, server_csr_path: str) -> None:
 
-    # read in root certificate password
+    # read in root certificate key
     with open(root_key_path, "rb") as file:
         root_key_bytes = file.read()
     
@@ -346,7 +346,7 @@ def create_server_cert(host: str, root_key_path: str, root_cert_path: str, serve
     with open(server_cert_path, "wb") as f:
         f.write(cert.public_bytes(serialization.Encoding.PEM))
     
-    # svae sercer csr
+    # save server csr
     with open(server_csr_path, "wb") as f:
         f.write(csr.public_bytes(serialization.Encoding.PEM))
 
