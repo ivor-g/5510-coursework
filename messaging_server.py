@@ -217,6 +217,7 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
     #    the public part (see the client's server_options).
 
     # 3. Wrap httpd so the connection is protected, and return it.
+    # TODO make the certificates regenerate when the previous ones expire
     root_key_path = "root_key.pem"
     root_cert_path = "root_cert.pem"
     root_pass = None

@@ -498,6 +498,9 @@ class MessagingClient:
         """
         # 1. Pull the public information out of the record.
 
+        if self.insecure:
+            return record
+
         pub_bytes = b64d(record.get("public_info").get("public_key"))
         pub_signing_bytes = b64d(record.get("public_info").get("public_signing_key"))
 
@@ -668,8 +671,10 @@ class MessagingClient:
             raise SecurityError("envelope received addressed to another client")
 
         message_id = b64d(envelope.get("message_id"))
-        if b64e(message_id) in self.state.get("used_message_ids"):
-            raise SecurityError("previously used message id found")
+
+        if not self.insecure:
+            if b64e(message_id) in self.state.get("used_message_ids"):
+                raise SecurityError("previously used message id found")
 
         self.state["used_message_ids"].append(b64e(message_id))
         self.save_state()
