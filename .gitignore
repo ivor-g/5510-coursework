@@ -3,3 +3,5 @@ sccm5510-coursework-assessment-v2.pdf
 todo.md
 *.pem
 *.state
+root_pass.txt
+server_pass.txt
