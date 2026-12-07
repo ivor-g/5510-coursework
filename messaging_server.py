@@ -100,7 +100,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 import ssl
 import os
-import datetime
+from datetime import datetime, timezone
 import ipaddress
 import time
 from cryptography import x509
@@ -188,6 +188,9 @@ USERS = {}               # client ID -> {"name": ..., "public_info": {...}}
 NAMES = {}               # username -> client ID (usernames must be unique)
 MAILBOXES = {}           # client ID -> list of envelopes waiting for collection
 USED_NONCES = []         # stores the previous nonces to catch replay attacks
+                         # this grows infinitly but in a actual implementation you
+                         # could store it as a dictionary with a timestamp and the nonce
+                         # then after a certain time has passed, delete the record
 
 
 # ----------------------------------------------------------------------
@@ -217,134 +220,183 @@ def setup_server_security(httpd: ThreadingHTTPServer, host: str) -> ThreadingHTT
     #    the public part (see the client's server_options).
 
     # 3. Wrap httpd so the connection is protected, and return it.
-    # TODO make the certificates regenerate when the previous ones expire
+
+    # set path variables
     root_key_path = "root_key.pem"
     root_cert_path = "root_cert.pem"
-    root_pass = None
     root_pass_path = "root_pass.txt"
-
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-
-    if not(os.path.exists(root_key_path) and os.path.exists(root_cert_path)):
-        create_root_cert(host)
-
-    with open(root_pass_path, "rb") as f:
-        root_pass = f.read()
+    root_pass = None
 
     server_key_path = "server_key.pem"
     server_cert_path = "server_cert.pem"
     server_csr_path = "server_csr.pem"
-    server_pass = None
     pass_path = "server_pass.txt"
+    server_pass = None
 
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+
+    # if there are no root certificates, generate them
+    if not(os.path.exists(root_key_path) and os.path.exists(root_cert_path)):
+        create_root_cert(host)
+
+    # get the root certificate password
+    with open(root_pass_path, "rb") as f:
+        root_pass = f.read()
+
+    # if there is no existing server certificate password, generate it, otherwise load it
     if not os.path.exists(pass_path):
         server_pass = os.urandom(32)
-        # not good, shouldn't be stored as plaintext TODO
+        # not good, shouldn't be stored as plaintext
         with open(pass_path, "wb") as f:
             f.write(server_pass)
     else:
         with open(pass_path, "rb") as f:
             server_pass = f.read()
 
-    if not(os.path.exists(server_key_path) and os.path.exists(server_cert_path)):
-        with open(root_key_path, "rb") as file:
-            root_key_bytes = file.read()
-    
-        with open(root_cert_path, "rb") as file:
-            root_cert_bytes = file.read()
-    
-        root_key = serialization.load_pem_private_key(root_key_bytes, password=root_pass)
-        root_cert = x509.load_pem_x509_certificate(root_cert_bytes)
-    
-        priv = rsa.generate_private_key(public_exponent=65537, key_size=4096)
-    
-        csr = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([
-            x509.NameAttribute(NameOID.COUNTRY_NAME, "GB"),
-            x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, "Lancashire"),
-            x509.NameAttribute(NameOID.LOCALITY_NAME, "Lancaster"),
-            x509.NameAttribute(NameOID.COMMON_NAME, host),
-        ])).add_extension(
-            x509.SubjectAlternativeName([
-                x509.DNSName(host),
-            ]),
-            critical=False,
-        ).sign(priv, hashes.SHA256())
-    
-        subject = csr.subject
-        issuer = root_cert.subject 
-    
-        pub = csr.public_key()
-    
-        cert = x509.CertificateBuilder().subject_name(
-            subject
-        ).issuer_name(
-            issuer
-        ).public_key(
-            pub
-        ).serial_number(
-            x509.random_serial_number()
-        ).not_valid_before(
-            datetime.datetime.now(datetime.timezone.utc)
-        ).not_valid_after(
-            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)
-        ).add_extension(
-            x509.SubjectAlternativeName([x509.DNSName(host)]),
-            critical=False,
-        ).add_extension(
-            x509.BasicConstraints(ca=False, path_length=None), 
-            critical=True,
-        ).add_extension(
-            x509.SubjectKeyIdentifier.from_public_key(pub),
-            critical=False,
-        ).add_extension(
-            x509.AuthorityKeyIdentifier.from_issuer_public_key(
-                root_cert.public_key()
-            ),
-            critical=False,
-        ).sign(root_key, hashes.SHA256())
-    
-        with open(server_key_path, "wb") as f:
-            f.write(priv.private_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.BestAvailableEncryption(server_pass),
-                ))
-    
-        with open(server_cert_path, "wb") as f:
-            f.write(cert.public_bytes(serialization.Encoding.PEM))
-    
-        with open(server_csr_path, "wb") as f:
-            f.write(csr.public_bytes(serialization.Encoding.PEM))
+    # if there are no preexisting server certificate, generate them 
+    files_dont_exist = not(os.path.exists(server_key_path) and os.path.exists(server_cert_path))
 
+    # declare expired variable as false 
+    expired = False
+
+    # if the files exist, check if they are expired
+    if not(files_dont_exist):
+        # iterate over files to check both certificates
+        for path in ["root_cert.pem", "server_cert.pem"]:
+            # load certificate
+           with open(path, "rb") as f:
+               cert = x509.load_pem_x509_certificate(f.read())
+        
+            # get expiry time
+           expiry = cert.not_valid_after_utc
+        
+            # check against current time
+           if expiry < datetime.now(timezone.utc):
+               expired = True
+               os.remove(path)
+
+    # if the files either dont exist or are expired, generate them
+    if files_dont_exist or expired:
+        create_server_cert(host, root_key_path, root_cert_path, server_key_path, server_pass)
+
+    # wrap socket with context
     context.load_cert_chain(server_cert_path, server_key_path, server_pass)
     httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
 
     return httpd
 
+def create_server_cert(host: str, root_key_path: str, root_cert_path: str, server_key_path: str, server_pass: bytes) -> None:
+
+    # read in root certificate password
+    with open(root_key_path, "rb") as file:
+        root_key_bytes = file.read()
+    
+    # read in root certificate bytes
+    with open(root_cert_path, "rb") as file:
+        root_cert_bytes = file.read()
+    
+    # give pem the password and load in the root certificate
+    root_key = serialization.load_pem_private_key(root_key_bytes, password=root_pass)
+    root_cert = x509.load_pem_x509_certificate(root_cert_bytes)
+    
+    # generate private rsa key for certificate signing
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+    
+    # generate certificate signing request
+    csr = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([
+        x509.NameAttribute(NameOID.COUNTRY_NAME, "GB"),
+        x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, "Lancashire"),
+        x509.NameAttribute(NameOID.LOCALITY_NAME, "Lancaster"),
+        x509.NameAttribute(NameOID.COMMON_NAME, host),
+    ])).add_extension(
+        x509.SubjectAlternativeName([
+            x509.DNSName(host),
+        ]),
+        critical=False,
+    ).sign(priv, hashes.SHA256())
+    
+    # set subject and issuer
+    subject = csr.subject
+    issuer = root_cert.subject 
+    
+    # public key from csr
+    pub = csr.public_key()
+    
+    # generate certificate
+    cert = x509.CertificateBuilder().subject_name(
+        subject
+    ).issuer_name(
+        issuer
+    ).public_key(
+        pub
+    ).serial_number(
+        x509.random_serial_number()
+    ).not_valid_before(
+        datetime.datetime.now(datetime.timezone.utc)
+    ).not_valid_after(
+        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)
+    ).add_extension(
+        x509.SubjectAlternativeName([x509.DNSName(host)]),
+        critical=False,
+    ).add_extension(
+        x509.BasicConstraints(ca=False, path_length=None), 
+        critical=True,
+    ).add_extension(
+        x509.SubjectKeyIdentifier.from_public_key(pub),
+        critical=False,
+    ).add_extension(
+        x509.AuthorityKeyIdentifier.from_issuer_public_key(
+            root_cert.public_key()
+        ),
+        critical=False,
+    ).sign(root_key, hashes.SHA256())
+    
+    # save server key
+    with open(server_key_path, "wb") as f:
+        f.write(priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.BestAvailableEncryption(server_pass),
+            ))
+    
+    # save server certificate
+    with open(server_cert_path, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    
+    # svae sercer csr
+    with open(server_csr_path, "wb") as f:
+        f.write(csr.public_bytes(serialization.Encoding.PEM))
+
 def create_root_cert(host: str) -> None:
+    # generate keys for root certificate
     priv = rsa.generate_private_key(public_exponent=65537, key_size=4096)
     pub = priv.public_key()
 
+    # set path variables
     key_path = "root_key.pem"
     cert_path = "root_cert.pem"
     pass_path = "root_pass.txt"
     root_pass = None
 
+    # see if there is an already existing root password
+    # if there is load it, if not generate one and write it
     if not os.path.exists(pass_path):
         root_pass = os.urandom(32)
-        # not good, shouldn't be stored as plaintext TODO
+        # not good, shouldn't be stored as plaintext
         with open(pass_path, "wb") as f:
             f.write(root_pass)
     else:
         with open(pass_path, "rb") as f:
             root_pass = f.read()
 
+    # root certificate is self signed
     subject = issuer = x509.Name([
         x509.NameAttribute(NameOID.COUNTRY_NAME, "GB"),
         x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, "Lancashire"),
         x509.NameAttribute(NameOID.LOCALITY_NAME, "Lancaster"),
     ])
 
+    # generate self signed certificate
     cert = x509.CertificateBuilder().subject_name(
         subject
     ).issuer_name(
@@ -384,7 +436,7 @@ def create_root_cert(host: str) -> None:
         critical=True,
     ).sign(priv, hashes.SHA256())
 
-    # Write private key
+    # write private key
     with open(key_path, "wb") as f:
         f.write(priv.private_bytes(
             encoding=serialization.Encoding.PEM,
@@ -426,46 +478,58 @@ def get_caller(req: Request) -> str:
     # 1. Read the proof the client put in req.headers (see auth_headers), and
     #    the client ID it claims to be.
 
+    # get client id and signature from the request header
     client_id = req.headers.get("client_id")
     signature = req.headers.get("signature")
 
+    # if either absent raise an error
     if not client_id or not signature:
         raise APIError(401, "client_id or signature missing")
 
+    # decode signature
     signature = b64d(signature)
 
     # 2. Look up that user's registered public information in USERS, and check
     #    the proof against it. Think about what stops someone replaying a copy
     #    of an earlier request. Hold LOCK while reading shared state.
 
+    # get servers user record from client id
     with LOCK:
         user = USERS.get(client_id)
 
+    # if user has not been registerd with the server
     if user == None:
         raise APIError(401, "client not registered")
 
+    # get public signing key
     pub_bytes = user.get("public_info").get("public_signing_key")
     pub = Ed25519PublicKey.from_public_bytes(b64d(pub_bytes))
 
+    # get time and nonce from request
     req_time = req.headers.get("time")
     req_nonce = req.headers.get("nonce")
 
+    # check that timestamp wasn't a minute or longer ago
     timestamp = int(time.time())
     req_time = int(req_time)
     if abs(timestamp - req_time) > 60:
-        raise APIError(401, "request expired")
+        raise APIError(401, "request expired (timeout)")
     
+    # create msg from fields
     msg = encode_fields("auth", req.method, req.path, req.raw_body, str(req_time), req_nonce)
     
+    # verify the signature
     try:
         pub.verify(signature, msg)
     except InvalidSignature:
         raise APIError(401, "signature failed to verify")
 
+    # if nonce has been reused, raise error
     with LOCK:
         if req_nonce in USED_NONCES:
             raise APIError(401, "replay detected: nonce reuse")
 
+        # store the nonce for future checking
         USED_NONCES.append(req_nonce)
 
     # 3. If the proof is valid, return the client ID. If anything is missing or
@@ -599,26 +663,32 @@ def check_registration(client_id: str, name: str, public_info: dict) -> None:
     # 1. Check public_info is well formed (the fields your clients expect are
     #    present and the right type).
 
+    # check that all fields are present
     if not "public_key" in public_info or not "public_key_signed" in public_info or not "public_signing_key" in public_info:
         raise APIError(400, "fields missing from public_key when registering client")
 
+    # get keys and signature
     public_key = b64d(public_info.get("public_key"))
     public_signing = b64d(public_info.get("public_signing_key"))
     signature = b64d(public_info.get("public_key_signed"))
 
+    # check keys are the correct length
     if len(public_key) != 32:
         raise APIError(400, "Invalid public key")
 
     if len(public_signing) != 32:
         raise APIError(400, "Invalid public signing key")
 
+    # reconstruct the key from raw bytes
     pub_sign_key = Ed25519PublicKey.from_public_bytes(public_signing)
 
+    # verify the public key
     try:
         pub_sign_key.verify(signature, public_key)
     except InvalidSignature:
         raise APIError(400, "signature of public key failed to verify on client registration")
 
+    # check the client id is derived from the 2 given public keys
     derived_id = hashlib.sha256(encode_fields("id", public_key, public_signing)).hexdigest()
     if derived_id != client_id:
         raise APIError(400, "derived id does not match client id")

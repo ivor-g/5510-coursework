@@ -32,20 +32,24 @@ def main():
     bob.connect()
     mallory.connect()
 
+    # send original message as mallory to bob
     mallory.send_message(bob.client_id, "message to be replayed")
 
+    # get bobs message from the server
     captured_envelope = None
-    for e in ms.MAILBOXES[bob.client_id]:
-        if e.get("message_type") == "message":
-            captured_envelope = e
+    for envelope in ms.MAILBOXES[bob.client_id]:
+        if envelope.get("message_type") == "message":
+            captured_envelope = envelope
 
+    # get bob to recieve the message and clear his inbox
+    # if not in insecure mode this will register the message id with bob to prevent replay
     bob.poll_once()
 
     mallory._request("POST", "/send", captured_envelope)
     envelopes = bob.poll_once()
     for envelope in envelopes:
         if envelope.get("text") != None:
-            print("Attack Sucessfull: mallory replayed a message to bob")
+            print("Attack Successful: mallory replayed a message to bob")
         else:
             print(f"Attack Failed: {envelope.get("detail")}")
             

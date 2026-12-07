@@ -15,9 +15,12 @@ def start_server():
 
 def main():    
     # remove previous state files to allow new key establishment
-    os.remove("alice.json")
-    os.remove("bob.json")
-    os.remove("mallory.json")
+    if os.path.exists("alice.json"):
+        os.remove("alice.json")
+    if os.path.exists("bob.json"):
+        os.remove("bob.json")
+    if os.path.exists("mallory.json"):
+        os.remove("mallory.json")
 
     # take insecure argument in so it can be passed into messaging_client
     parser = argparse.ArgumentParser(description="Key Exchange Attack")
@@ -54,7 +57,11 @@ def main():
     ms.ROUTES[("GET", "/lookup/")] = malicious_lookup
 
     # send message to bob to start key agreement process
-    alice.send_message(bob.client_id, "hello bob")
+    try:
+        alice.send_message(bob.client_id, "hello bob")
+    except mc.SecurityError as error:
+        print(f"Attack denied when message being sent. SecurityError: {error}")
+        exit()
 
     # get the envelope sent to bob that holds the key agreement information
     envelopes = ms.MAILBOXES[bob.client_id]
@@ -87,7 +94,7 @@ def main():
     # if alices stored secret matches the one generated from mallorys public key then the attack worked
     if mallory_key == alice_key:
         print("Attack Successful: mallory established a shared key with alice under bobs id")
-    else:    
+    else:
         print("Attack Failed")
 
 if __name__ == "__main__":

@@ -294,17 +294,23 @@ class MessagingClient:
 
     def create_identity(self, name: str) -> None:
         # 1. Generate this user's long-term key pair(s).
+
+        # generate keys for establishing diffie-hellman shared key
         priv = X25519PrivateKey.generate()
         pub = priv.public_key()
 
+        # generate keys for signing data for authentication
         signing_key = Ed25519PrivateKey.generate()
         public_signing_key = signing_key.public_key()
         signing_bytes = raw_private(signing_key)
 
+        # derive client id from both public keys
+        # public keys so that another person can do the same step for authentication
         pub_raw = raw_public(pub)
         public_signing_raw = raw_public(public_signing_key)
         client_id = hashlib.sha256(encode_fields("id", pub_raw, public_signing_raw)).hexdigest()
 
+        # sign the public key for authentication
         public_key_signed = signing_key.sign(pub_raw)
 
         # 2. Store everything in self.state as JSON-friendly values.
@@ -312,6 +318,7 @@ class MessagingClient:
         #    by load_keys. 
         # public_info holds ONLY public values: it is sent to the server and to other users.
 
+        # store the data
         self.state.update({
             "identity_priv": {      # b64e(...) of each long-term private key
                                 "private_key": b64e(raw_private(priv)),
@@ -325,7 +332,7 @@ class MessagingClient:
             "peers": {},              # a dictionary storing the verified public information of other peers you have connected to
             "keys": {},               # a dictionary storing the shared key you have agreed with each peer (as b64e text)
             "client_id": client_id,
-            "used_message_ids": [],
+            "used_message_ids": [],   # used to hold previously used message ids to stop replay attacks
         })
 
         # 3. Set the client ID: a whitespace-free string you share out of band,
@@ -411,6 +418,7 @@ class MessagingClient:
         #    long-term key(s) loaded in load_keys. Think about what stops
         #    someone replaying a copy of it later.
         
+        # create a signature using a timestamp and nonce for freshness
         priv = self.signing_key
 
         timestamp = str(int(time.time()))
@@ -422,6 +430,7 @@ class MessagingClient:
         #    strings, so use b64e(...) for any bytes. Include whatever
         #    get_caller needs to identify you and check the proof.
 
+        # send all fields so it can be authenticated on the other end
         return {
             "client_id" : self.client_id,
             "signature": b64e(signature),
@@ -498,9 +507,7 @@ class MessagingClient:
         """
         # 1. Pull the public information out of the record.
 
-        if self.insecure:
-            return record
-
+        # get public keys
         pub_bytes = b64d(record.get("public_info").get("public_key"))
         pub_signing_bytes = b64d(record.get("public_info").get("public_signing_key"))
 
@@ -508,15 +515,23 @@ class MessagingClient:
         #    to the keys (this is the check you designed in create_identity).
         #    Raise SecurityError if the check fails.
 
+        # get and decode signature
         signature = b64d(record.get("public_info").get("public_key_signed"))
 
+        # regenerate the signing key from raw bytes
         pub_sign_key = Ed25519PublicKey.from_public_bytes(pub_signing_bytes)
 
+        # verify the signature on the public key and raise an error if it fails
         try:
             pub_sign_key.verify(signature, pub_bytes)
         except InvalidSignature:
             raise SecurityError(401, "signature of public key failed to verify")
 
+        # if running in insecure mode, return the record without client id checks
+        if self.insecure:
+            return record
+
+        # rederive the client id from the public keys to prevent key exchange attacks
         derived_id = hashlib.sha256(encode_fields("id", pub_bytes, pub_signing_bytes)).hexdigest()
         if derived_id != peer_id:
             raise SecurityError("derived id does not match peer id")
@@ -537,14 +552,19 @@ class MessagingClient:
         # verify keys before using them
         self.verify_contact_keys(peer_id, peer_info)
 
+        # get public and private keys
         peer_pub_bytes = b64d(peer_info.get("public_info").get("public_key"))
         peer_pub = X25519PublicKey.from_public_bytes(peer_pub_bytes)
         priv = self.private_key
+
+        # do key exchange using the peers public key
         shared = priv.exchange(peer_pub)
 
         # 2. Turn that secret into a symmetric key (do not use the raw shared
         #    secret directly as a key; derive a key from it).
 
+        # if you are the sender, generate a salt then derive diffie-hellman shared key
+        # if you are the receiver, get the salt from the envelope the derive shared key
         if sending:
             salt = os.urandom(16)
             key = HKDF(
@@ -554,20 +574,25 @@ class MessagingClient:
                     info=encode_fields("HKDF", self.client_id, peer_id) 
             ).derive(shared)
         else:
+            # get peers public signing key
             peer_signing_bytes = b64d(peer_info.get("public_info").get("public_signing_key"))
             peer_signing_key = Ed25519PublicKey.from_public_bytes(peer_signing_bytes)
 
+            # get message id and salt for key derivation
             message_id = envelope.get("message_id")
             salt = envelope.get("salt")
             
+            # get message signature for authentication
             msg = encode_fields("key_agreement", message_id, salt, peer_id, self.client_id)
             signature = b64d(envelope.get("signature"))
             
+            # verify the message signature 
             try:
                 peer_signing_key.verify(signature, msg)
             except InvalidSignature:
                 raise APIError(401, "signature failed to verify")
 
+            # derive shared key
             key = HKDF(
                     algorithm=hashes.SHA256(),
                     length=32,
@@ -575,18 +600,23 @@ class MessagingClient:
                     info=encode_fields("HKDF", peer_id, self.client_id)
             ).derive(shared)
 
+        # if you are the sender, send an envelope to the recipient containing infomation to generate shared key
         if sending:
+            # generate message id and encode it and salt
             message_id = b64e(os.urandom(16))
             salt = b64e(salt)
 
-            # sign so that any change to the salt can be detected
+            # sign so that any change to the salt or other data can be detected
             sign_key = self.signing_key
             msg = encode_fields("key_agreement", message_id, salt, self.client_id, peer_id)
             signature = b64e(sign_key.sign(msg))
 
-            self.state["used_message_ids"].append(message_id)
-            self.save_state()
+            # save the message id to prevent replays
+            with self.lock:
+                self.state["used_message_ids"].append(message_id)
+                self.save_state()
 
+            # package the envelope
             envelope = {
                 "message_id": message_id,
                 "message_type": "key_agreement",
@@ -595,13 +625,16 @@ class MessagingClient:
                 "to": peer_id,
                 "signature": signature,
             }
+            # send envelope to server
             self._request("POST", "/send", envelope)
 
         # 3. Store the key in self.state (keyed by peer_id) so you do not have
         #    to repeat this, and so it survives a restart. Then return it.
 
-        self.state["keys"][peer_id] = b64e(key)
-        self.save_state()
+        # store the derived shared key against the peer_id for future use
+        with self.lock:
+            self.state["keys"][peer_id] = b64e(key)
+            self.save_state()
 
         return key
 
@@ -615,7 +648,8 @@ class MessagingClient:
         #    (GET /lookup/<peer_id>), verify their keys (verify_contact_keys),
         #    and agree a key (agree_key).
 
-
+        # if the key hasn't yet been generated, create it
+        # if it has been generated, load it
         if not self.state.get("keys").get(peer_id):
             peer_info = self._request("GET", f"/lookup/{peer_id}")
             key = self.agree_key(peer_id, peer_info)
@@ -627,9 +661,11 @@ class MessagingClient:
         #    the same key, and use an authenticated mode (not ECB, not plain
         #    CBC/CTR).
 
+        # check that text size is less than maximum length
         if len(text) > 300:
             raise ValueError("text is too long for utf-8 encoding")
 
+        # create message id and encrypt the plaintext so it can be sent securely
         message_id = os.urandom(16)
         nonce = os.urandom(12)
         aesgcm = AESGCM(key)
@@ -640,9 +676,12 @@ class MessagingClient:
         #    ID) and "to" (peer_id), plus whatever the recipient needs to
         #    decrypt it, and send it with POST /send.
 
-        self.state["used_message_ids"].append(b64e(message_id))
-        self.save_state()
+        # store the message id for checking against to prevent replay attacks
+        with self.lock:
+            self.state["used_message_ids"].append(b64e(message_id))
+            self.save_state()
 
+        # package envelope 
         envelope = {
             "message_id": b64e(message_id),
             "message_type": "message",
@@ -652,6 +691,7 @@ class MessagingClient:
             "nonce": b64e(nonce),
         }
     
+        # send envelope to server
         self._request("POST", "/send", envelope)
 
 
@@ -667,22 +707,31 @@ class MessagingClient:
         """
         # 1. Check the envelope is addressed to you ("to" is your client ID).
 
+        # make sure you are the intended recipient
         if envelope.get("to") != self.client_id:
             raise SecurityError("envelope received addressed to another client")
 
+        # get message id and check it hasn't already been used
         message_id = b64d(envelope.get("message_id"))
 
+        # if insecure skip checking if the message id has previously been used
+        # otherwise check that the message id hasn't been used already
         if not self.insecure:
             if b64e(message_id) in self.state.get("used_message_ids"):
                 raise SecurityError("previously used message id found")
 
-        self.state["used_message_ids"].append(b64e(message_id))
-        self.save_state()
+        # save message id to state to save to disk
+        with self.lock:
+            self.state["used_message_ids"].append(b64e(message_id))
+            self.save_state()
 
         # 2. Decide what kind of envelope it is. If your design sends any
         #    key-setup envelopes (see agree_key), handle those here and return
         #    None. You may add a helper function for that.
 
+        # check the message type
+        # if message type is key_agreement then you are on the receiving end of the key agreement steps
+        # else the message contains text that needs to be unprotected
         etype = envelope.get("message_type")
         if etype == "key_agreement": 
             peer_id = envelope.get("from")
@@ -690,7 +739,6 @@ class MessagingClient:
             return
 
         # 3. For a normal message, call unprotect_message and return the text.
-
 
         return self.unprotect_message(envelope)
 
@@ -707,14 +755,17 @@ class MessagingClient:
         #    check fails (the message was changed in transit), raise
         #    SecurityError.
 
+        # get peer id from envelope and the info from the server
         peer_id = envelope.get("from")
         peer_info = self._request("GET", f"/lookup/{peer_id}")
 
+        # if you have a key for the peer, load it, otherwise agree one
         if not(self.state.get("keys").get(peer_id)):
             key = self.agree_key(peer_id, peer_info) 
         else:
             key = b64d(self.state.get("keys").get(peer_id))
 
+        # decrypt the ciphertext
         ciphertext = b64d(envelope.get("ciphertext"))
         nonce = b64d(envelope.get("nonce"))
         aesgcm = AESGCM(key)
