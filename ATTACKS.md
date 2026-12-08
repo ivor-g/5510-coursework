@@ -49,11 +49,11 @@ Any set-up (which programs to start first, and in what order), or "None": None
 
 ## Attack 2: Replay Attack
 
-|                                                   |     |
-| ------------------------------------------------- | --- |
-| Security requirement targeted                     | SR4 |
-| What the attacker achieves                        | ___ |
-| What the attacker can do (under the threat model) | ___ |
+|                                                   |                                                                                                                                                |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Security requirement targeted                     | SR4                                                                                                                                            |
+| What the attacker achieves                        | The attacker captures a message previously sent by alice from the server and sends it again as if it where resent by alicegg                   |
+| What the attacker can do (under the threat model) | The attacker can cause confusion by doing something like resending a message that asks bob to transfer money to an account so he does so again |
 
 **Running the attack**
 
@@ -73,5 +73,5 @@ Any set-up (which programs to start first, and in what order), or "None": None
 |                                                     |                                                                                                                                                       |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | What stops the attack in normal mode?               | Each message sent has a unique message ID that is checked against a list of previously used IDs. If the ID has been reused a security error is raised |
-| Where (file, function, lines)                       | messaging_client.py, handle_envelope(), 717-721                                                                                                       |
-| What `--insecure` changes to let the attack through | It stops the message ID being checks against the list of previous IDs                                                                                 |
+| Where (file, function, lines)                       | messaging_client.py, handle_envelope(), 715-719                                                                                                       |
+| What `--insecure` changes to let the attack through | It stops the message ID being checks against the list of previous IDs allowing the message to be resent undetected                                    |

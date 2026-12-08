@@ -483,7 +483,7 @@ def get_caller(req: Request) -> str:
     timestamp = int(time.time())
     req_time = int(req_time)
     if abs(timestamp - req_time) > 60:
-        raise APIError(401, "request expired (timeout)")
+        raise APIError(408, "request expired (timeout)")
     
     # create msg from fields
     msg = encode_fields("auth", req.method, req.path, req.raw_body, str(req_time), req_nonce)
@@ -497,7 +497,7 @@ def get_caller(req: Request) -> str:
     # if nonce has been reused, raise error
     with LOCK:
         if req_nonce in USED_NONCES:
-            raise APIError(401, "replay detected: nonce reuse")
+            raise APIError(403, "replay detected: nonce reuse")
 
         # store the nonce for future checking
         USED_NONCES.append(req_nonce)
@@ -656,12 +656,12 @@ def check_registration(client_id: str, name: str, public_info: dict) -> None:
     try:
         pub_sign_key.verify(signature, public_key)
     except InvalidSignature:
-        raise APIError(400, "signature of public key failed to verify on client registration")
+        raise APIError(401, "signature of public key failed to verify on client registration")
 
     # check the client id is derived from the 2 given public keys
     derived_id = hashlib.sha256(encode_fields("id", public_key, public_signing)).hexdigest()
     if derived_id != client_id:
-        raise APIError(400, "derived id does not match client id")
+        raise APIError(401, "derived id does not match client id")
 
     # 3. If anything is wrong, raise APIError(400, ...). Otherwise return
     #    (handle_register will store the user).

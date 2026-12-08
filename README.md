@@ -35,41 +35,41 @@ If you did not fully meet it, say what is missing instead.
 ### SR1: Secure channel to the server
 > Traffic between a client and the server is confidential and cannot be modified undetected, and a client can tell it is talking to the genuine server rather than an impostor.
 
-| | |
-|---|---|
-| How your design meets this | ___ |
-| Where (file, function, lines) | ___ |
+|                               |                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| How your design meets this    | The client verifies it is talking to the actual server via a server certificate linked to a root certificate |
+| Where (file, function, lines) | messaging_client.py, server_options, line 400<br>messaging_server.py, setup_server_security, lines 225-266   |
 
 ### SR2: The server can authenticate a client
 > A user cannot make requests as another user.
 
-| | |
-|---|---|
-| How your design meets this | ___ |
-| Where (file, function, lines) | ___ |
+|                               |                                                                                                                                                                                                                                     |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| How your design meets this    | Each request to the server is signed and the server verifies that the sender is the same user that signature belongs to<br>The users ID is derived from the public key and public signing key, the public key bytes are also signed |
+| Where (file, function, lines) | messaging_client.py, auth_headers, lines 422-427<br>messaging_server.py, get_caller, lines 452-509<br>messaging_server.py, check_registration, lines 641-664                                                                        |
 
 ### SR3: Two clients establish a shared secret key
 > Two clients can establish a shared secret key that the server, and anyone else, cannot learn.
 
-| | |
-|---|---|
-| How your design meets this | ___ |
-| Where (file, function, lines) | ___ |
+|                               |                                                                                                                                                                                     |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| How your design meets this    | Each user has a key pair and sends the other user their public key which is then exchange with the recipients private key. The keys are exchanged and used to generate a shared key |
+| Where (file, function, lines) | messaging_client.py, agree_key, lines 553-637                                                                                                                                       |
 
 ### SR4: Two clients can authenticate each other
 > Each client can verify the identity of the other.
 
-| | |
-|---|---|
-| How your design meets this | ___ |
-| Where (file, function, lines) | ___ |
+|                               |                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| How your design meets this    | The recipient checks that the senders public key is signed with the private signing key associated with the public signing key sent with the message<br>The clients id is derived from their public key and public signing key so it can be rederived on the recipients side from those 2 keys and checked against the senders ID |
+| Where (file, function, lines) | messaging_client.py, verify_contact_keys, lines 510-537                                                                                                                                                                                                                                                                           |
 
 ### SR5: Message confidentiality and integrity
 > Message contents are confidential and their integrity is protected against both a network attacker and a curious server. Only the two clients, and not the server, can read or alter the message contents undetected.
 
-| | |
-|---|---|
-| How your design meets this | ___ |
-| Where (file, function, lines) | ___ |
+|                               |                                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| How your design meets this    | The messages text is encrypted with aesgcm using a shared key which the server doesn't have access to |
+| Where (file, function, lines) | messaging_client.py, unprotect_message, lines 763-775                                                 |
 
 ---

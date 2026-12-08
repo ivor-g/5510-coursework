@@ -567,12 +567,7 @@ class MessagingClient:
         # if you are the receiver, get the salt from the envelope the derive shared key
         if sending:
             salt = os.urandom(16)
-            key = HKDF(
-                    algorithm=hashes.SHA256(),
-                    length=32,
-                    salt=salt,
-                    info=encode_fields("HKDF", self.client_id, peer_id) 
-            ).derive(shared)
+            encoded_fields = encode_fields("HKDF", self.client_id, peer_id) 
         else:
             # get peers public signing key
             peer_signing_bytes = b64d(peer_info.get("public_info").get("public_signing_key"))
@@ -592,13 +587,16 @@ class MessagingClient:
             except InvalidSignature:
                 raise APIError(401, "signature failed to verify")
 
-            # derive shared key
-            key = HKDF(
-                    algorithm=hashes.SHA256(),
-                    length=32,
-                    salt=b64d(salt),
-                    info=encode_fields("HKDF", peer_id, self.client_id)
-            ).derive(shared)
+            salt = b64d(salt)
+            encoded_fields = encode_fields("HKDF", peer_id, self.client_id)
+
+        # derive shared key
+        key = HKDF(
+                algorithm=hashes.SHA256(),
+                length=32,
+                salt=salt,
+                info=encoded_fields
+        ).derive(shared)
 
         # if you are the sender, send an envelope to the recipient containing infomation to generate shared key
         if sending:
@@ -771,8 +769,8 @@ class MessagingClient:
         aesgcm = AESGCM(key)
         try:
             text = aesgcm.decrypt(nonce, ciphertext, encode_fields("message", b64d(envelope.get("message_id")), peer_id, self.client_id)).decode("utf-8")
-        except InvalidTag:
-            raise SecurityError("invalid tag when decrypting message")
+        except InvalidTag as it:
+            raise SecurityError(f"invalid tag when decrypting message. InvalidTag: {it}")
 
         # 3. Return the recovered text.
         return text
