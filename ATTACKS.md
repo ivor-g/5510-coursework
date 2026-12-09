@@ -52,7 +52,7 @@ Any set-up (which programs to start first, and in what order), or "None": None
 |                                                   |                                                                                                                                                |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Security requirement targeted                     | SR4                                                                                                                                            |
-| What the attacker achieves                        | The attacker captures a message previously sent by alice from the server and sends it again as if it where resent by alicegg                   |
+| What the attacker achieves                        | The attacker captures a message previously sent by alice from the server and sends it again as if it were resent by alice                      |
 | What the attacker can do (under the threat model) | The attacker can cause confusion by doing something like resending a message that asks bob to transfer money to an account so he does so again |
 
 **Running the attack**
